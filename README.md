@@ -55,18 +55,67 @@ clipforgeaffiliate/
 
 ---
 
-## Prasyarat
+## Prasyarat & Panduan Instalasi di PC Baru (termasuk Laptop GTX 1650 Ti)
 
-- **Flutter SDK** `>= 3.40` (Dart `>= 3.10`)
-- **Rust & Cargo** `>= 1.85`
-- **FFmpeg & FFprobe** tersedia di `PATH`
-- *(Opsional, disarankan)* **`edge-tts`** (`pip install edge-tts`) untuk suara neural bahasa Indonesia (`id-ID-GadisNeural` / `id-ID-ArdiNeural`)
-- *(Opsional)* GPU NVIDIA untuk akselerasi encoding `h264_nvenc`
+Jika kamu memindahkan atau meng-clone project ini ke PC/laptop baru (misalnya **Windows 10/11 dengan NVIDIA GTX 1650 Ti 4GB**), pasang daftar berikut terlebih dahulu:
 
-Cek kesiapan lingkungan PC:
+### 1. Installer Wajib (Build & Run dari Source)
+Jalankan PowerShell sebagai Administrator (atau install manual lewat link resmi):
+
 ```powershell
-.\scripts\doctor.ps1
+# Git
+winget install --id Git.Git -e
+
+# Rust & Cargo (pilih default MSVC saat installer berjalan)
+winget install --id Rustlang.Rustup -e
+
+# Visual Studio Build Tools 2022 (WAJIB untuk compile Flutter Windows & Rust MSVC)
+# Saat installer terbuka, centang workload: "Desktop development with C++"
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e
+
+# Flutter SDK (atau ekstrak zip dari https://docs.flutter.dev/get-started/install/windows)
+winget install --id Google.Flutter -e
+
+# FFmpeg & FFprobe (wajib untuk render 9:16, Ken Burns, & subtitle ASS)
+winget install --id Gyan.FFmpeg -e
+
+# Python 3.12 + edge-tts (untuk Voiceover TTS Neural Bahasa Indonesia Rp0)
+winget install --id Python.Python.3.12 -e
 ```
+
+Setelah Python terpasang, tutup-buka PowerShell lalu install `edge-tts`:
+```powershell
+pip install edge-tts
+```
+
+### 2. Ketentuan Khusus Laptop GTX 1650 Ti (4GB VRAM)
+- **Driver NVIDIA**: Pastikan driver Game Ready / Studio versi terbaru terpasang agar `nvidia-smi` dan encoder `h264_nvenc` terdeteksi.
+- **Encoding Video**:
+  - Default aplikasi memakai **`libx264` (CPU)** agar ringan di GPU 4GB dan hemat VRAM (render preview 30 dtk ± 15–40 detik).
+  - Encoder GPU **`h264_nvenc`** opsional — GTX 1650 Ti mendukung NVENC (Turing), aman dipakai untuk render 1080p cepat.
+- **Performa UI**: `BackdropFilter` hanya dipakai terbatas di `GlassPill` & `StageDock` sehingga tetap mulus 60fps di GTX 1650 Ti.
+- **Visual C++ Redistributable**: Jika hanya menjalankan hasil **bundle rilis** (`.\build.ps1 -BuildApp`) tanpa Flutter/Rust SDK, PC target cukup memiliki **Visual C++ Redistributable x64**, **FFmpeg**, dan **`edge-tts`** (opsional).
+
+### 3. Clone, Cek Lingkungan & Jalankan di PC Baru
+```powershell
+git clone https://github.com/radositumorang15/ClipforgeAffiliate.git
+cd ClipforgeAffiliate
+
+# 1. Cek semua tool (Flutter, Rust, FFmpeg, FFprobe, NVIDIA GPU)
+.\scripts\doctor.ps1
+
+# 2. Build Rust + Flutter & jalankan aplikasi
+.\build.ps1 -RunApp
+```
+
+### 4. Membuat Paket Rilis Portable / Installer Windows (Opsional)
+Jika ingin memindahkan aplikasi jadi tanpa perlu install Flutter/Rust di PC GTX 1650 Ti:
+```powershell
+.\build.ps1 -BuildApp
+```
+Hasil bundle siap pakai ada di `app\build\windows\x64\runner\Release\` (sudah termasuk `affiliateclip.exe`, `affiliateclip-server.exe`, dan DLL `media_kit`). Folder `Release` tersebut bisa langsung di-zip atau dibungkus memakai **Inno Setup** menjadi installer `.exe`.
+
+> **Catatan Lisensi FFmpeg**: Sebelum distribusi publik, pastikan build FFmpeg yang disertakan sesuai lisensi (LGPL vs GPL), atau biarkan pengguna memasang FFmpeg sendiri lewat `winget install Gyan.FFmpeg`.
 
 ---
 
