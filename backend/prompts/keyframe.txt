@@ -1,0 +1,13 @@
+Gunakan foto referensi karakter terlampir HANYA untuk wajah, bentuk rambut, dan proporsi: PERSIS sama.
+Abaikan pakaian pada foto referensi karakter.
+Gunakan foto produk terlampir: pertahankan bentuk, warna, dan detail produk PERSIS sama.
+
+Karakter: {identity_prompt}
+OUTFIT: {outfit_block}
+Produk: {product_name}
+Adegan: {visual_description}
+Lokasi/latar: {setting}
+Bidikan: {camera_framing}, vertikal 9:16, pencahayaan alami, kualitas foto realistis.
+
+Hindari: {negative_notes}, teks atau tulisan di dalam gambar, logo palsu, jari berlebih, wajah berubah.
+Beri nama hasil: {expected_filename}

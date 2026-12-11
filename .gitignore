@@ -1,0 +1,27 @@
+# Build artifacts & dependencies
+backend/target/
+app/build/
+app/.dart_tool/
+app/.flutter-plugins-dependencies
+app/windows/flutter/ephemeral/
+app/linux/flutter/ephemeral/
+app/macos/Flutter/ephemeral/
+app/ios/Pods/
+app/android/.gradle/
+
+# Logs, local DB, & dev secrets
+logs/
+*.log
+*.db
+*.db-wal
+*.db-shm
+*.db.bak
+.dev_token
+.affiliateclip_data/
+
+# IDE & OS files
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

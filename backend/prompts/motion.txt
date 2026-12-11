@@ -1,0 +1,4 @@
+Animasikan gambar terlampir menjadi klip {duration} detik, vertikal 9:16.
+Pertahankan wajah, pakaian, dan produk persis seperti pada gambar awal.
+Gerakan: {camera_motion}. Aksi karakter: {action}.
+Gerakan natural dan halus, tanpa perubahan bentuk produk, tanpa teks di layar, tanpa suara latar.

@@ -1,0 +1,359 @@
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import '../../../core/platform/secure_storage_service.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/responsive.dart';
+import '../../../core/widgets/app_widgets.dart';
+import '../../projects/presentation/providers.dart';
+
+class SettingsPage extends ConsumerStatefulWidget {
+  const SettingsPage({super.key, required this.section});
+  final String section;
+
+  @override
+  ConsumerState<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends ConsumerState<SettingsPage> {
+  final _watchFolderCtrl = TextEditingController();
+  final _ffmpegPathCtrl = TextEditingController();
+  final _geminiKeyCtrl = TextEditingController();
+  final _geminiModelCtrl = TextEditingController(text: 'gemini-2.5-flash');
+  bool _saving = false;
+  bool _initialized = false;
+
+  static const _sections = [
+    ('general', 'Umum', Icons.tune_rounded),
+    ('folders', 'Folder & Watcher', Icons.folder_outlined),
+    ('providers', 'Provider AI', Icons.key_rounded),
+    ('voice', 'Voiceover TTS', Icons.record_voice_over_outlined),
+    ('styles', 'Gaya Subtitle', Icons.subtitles_outlined),
+    ('storage', 'Penyimpanan', Icons.storage_rounded),
+    ('about', 'Tentang & Health', Icons.info_outline_rounded),
+  ];
+
+  @override
+  void dispose() {
+    _watchFolderCtrl.dispose();
+    _ffmpegPathCtrl.dispose();
+    _geminiKeyCtrl.dispose();
+    _geminiModelCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save(Map<String, String> updates) async {
+    setState(() => _saving = true);
+    try {
+      final secure = ref.read(secureStorageProvider);
+      if (updates.containsKey('gemini_api_key')) {
+        final keyVal = updates['gemini_api_key']!.trim();
+        if (keyVal.isEmpty) {
+          await secure.deleteGeminiApiKey();
+        } else {
+          await secure.saveGeminiApiKey(keyVal);
+        }
+      }
+
+      final repo = await ref.read(projectRepositoryProvider.future);
+      await repo.putSettings(updates);
+      if (updates.containsKey('gemini_api_key')) {
+        _geminiKeyCtrl.clear();
+      }
+      ref.invalidate(settingsProvider);
+      ref.invalidate(healthProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Pengaturan disimpan aman!')),
+        );
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settingsAsync = ref.watch(settingsProvider);
+    final healthAsync = ref.watch(healthProvider);
+    final pad = context.pagePadding;
+    final isDesktop = context.isDesktop;
+
+    settingsAsync.whenData((data) {
+      if (!_initialized) {
+        final map = (data['settings'] as Map<String, dynamic>? ?? {});
+        _watchFolderCtrl.text = (map['watch_folder'] ?? '').toString();
+        _ffmpegPathCtrl.text = (map['ffmpeg_path'] ?? '').toString();
+        _geminiModelCtrl.text = (map['gemini_model'] ?? 'gemini-2.5-flash').toString();
+        _initialized = true;
+      }
+    });
+
+    final navList = _sections.map((s) {
+      final active = widget.section == s.$1;
+      return ListTile(
+        leading: Icon(s.$3, color: active ? AppColors.pureWhite : AppColors.textSecondary, size: 20),
+        title: Text(
+          s.$2,
+          style: AppTypography.label.copyWith(
+            color: active ? AppColors.pureWhite : AppColors.textSecondary,
+          ),
+        ),
+        selected: active,
+        selectedTileColor: AppColors.surfacePressed,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        onTap: () => context.go('/settings/${s.$1}'),
+      );
+    }).toList();
+
+    final body = _buildSectionContent(settingsAsync, healthAsync);
+
+    return Padding(
+      padding: EdgeInsets.all(pad),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Pengaturan', style: AppTypography.pageTitle),
+          const SizedBox(height: 16),
+          if (!isDesktop) ...[
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: _sections.map((s) {
+                  final active = widget.section == s.$1;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(s.$2),
+                      selected: active,
+                      onSelected: (_) => context.go('/settings/${s.$1}'),
+                      selectedColor: AppColors.pureWhite,
+                      labelStyle: AppTypography.label.copyWith(
+                        color: active ? AppColors.obsidian : AppColors.textSecondary,
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Expanded(child: SingleChildScrollView(child: body)),
+          ] else
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(width: 230, child: ListView(children: navList)),
+                  const SizedBox(width: 24),
+                  Expanded(child: SingleChildScrollView(child: body)),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSectionContent(
+    AsyncValue<Map<String, dynamic>> settingsAsync,
+    AsyncValue<dynamic> healthAsync,
+  ) {
+    final keySet = settingsAsync.asData?.value['gemini_api_key_set'] == true;
+    final keyMasked = settingsAsync.asData?.value['gemini_api_key_masked']?.toString();
+
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 640),
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+        border: Border.all(color: AppColors.strokeSubtle),
+      ),
+      child: switch (widget.section) {
+        'folders' => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Folder Import & FFmpeg', style: AppTypography.sectionTitle),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _watchFolderCtrl,
+                      decoration: const InputDecoration(labelText: 'Folder Downloads Watcher'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SecondaryButton(
+                    label: 'Pilih',
+                    onPressed: () async {
+                      final dir = await FilePicker.getDirectoryPath();
+                      if (dir != null) setState(() => _watchFolderCtrl.text = dir);
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _ffmpegPathCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Path FFmpeg (kosongkan untuk deteksi otomatis)',
+                  hintText: 'ffmpeg',
+                ),
+              ),
+              const SizedBox(height: 18),
+              PrimaryButton(
+                label: 'Simpan Folder',
+                loading: _saving,
+                onPressed: () => _save({
+                  'watch_folder': _watchFolderCtrl.text.trim(),
+                  'ffmpeg_path': _ffmpegPathCtrl.text.trim(),
+                }),
+              ),
+            ],
+          ),
+        'providers' => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Provider Gemini Teks (Opsional)', style: AppTypography.sectionTitle),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: (keySet ? AppColors.signalGreen : AppColors.charcoalMid)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(AppDimens.radiusControl),
+                  border: Border.all(
+                    color: keySet ? AppColors.signalGreen : AppColors.strokeSubtle,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      keySet ? Icons.verified_user_rounded : Icons.key_off_rounded,
+                      color: keySet ? AppColors.signalGreen : AppColors.textMuted,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            keySet
+                                ? 'API Key Tersimpan Aman (tidak perlu diisi ulang)'
+                                : 'Belum ada API Key — mode Manual Rp0 tetap aktif',
+                            style: AppTypography.label.copyWith(
+                              color: keySet ? AppColors.signalGreen : AppColors.pureWhite,
+                            ),
+                          ),
+                          if (keySet && keyMasked != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              'Key aktif: $keyMasked (Secure Storage + OS Keyring)',
+                              style: AppTypography.promptMono.copyWith(fontSize: 11.5),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (keySet)
+                      TextButton(
+                        onPressed: _saving ? null : () => _save({'gemini_api_key': ''}),
+                        child: Text(
+                          'Hapus Key',
+                          style: AppTypography.label.copyWith(color: AppColors.dangerRed),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _geminiKeyCtrl,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: keySet ? 'Ganti Gemini API Key (opsional)' : 'Masukkan Gemini API Key',
+                  hintText: keySet ? 'Kosongkan jika tetap memakai key tersimpan' : 'AIza...',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _geminiModelCtrl,
+                decoration: const InputDecoration(labelText: 'Model Gemini'),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']
+                    .map(
+                      (m) => ActionChip(
+                        label: Text(m, style: AppTypography.caption.copyWith(color: AppColors.pureWhite)),
+                        backgroundColor: AppColors.obsidian,
+                        side: const BorderSide(color: AppColors.strokeSubtle),
+                        onPressed: () => setState(() => _geminiModelCtrl.text = m),
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 18),
+              PrimaryButton(
+                label: 'Simpan Provider',
+                loading: _saving,
+                onPressed: () => _save({
+                  if (_geminiKeyCtrl.text.trim().isNotEmpty)
+                    'gemini_api_key': _geminiKeyCtrl.text.trim(),
+                  'gemini_model': _geminiModelCtrl.text.trim(),
+                }),
+              ),
+            ],
+          ),
+        'about' => healthAsync.when(
+            data: (h) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Status Backend & FFmpeg', style: AppTypography.sectionTitle),
+                const SizedBox(height: 12),
+                Text('Backend: v${h.backendVersion} (API v${h.apiVersion})', style: AppTypography.body),
+                const SizedBox(height: 6),
+                Text(
+                  'FFmpeg: ${h.ffmpegAvailable ? "Tersedia (${h.ffmpegVersion})" : "Tidak ditemukan"}',
+                  style: AppTypography.body.copyWith(
+                    color: h.ffmpegAvailable ? AppColors.signalGreen : AppColors.dangerRed,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Folder Watcher: ${h.watcherActive ? h.watchFolder : "Belum aktif"}',
+                  style: AppTypography.bodySmall,
+                ),
+              ],
+            ),
+            loading: () => const SkeletonBox(height: 90),
+            error: (e, _) => Text('Backend tidak terjangkau: $e'),
+          ),
+        _ => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Pengaturan ${widget.section.toUpperCase()}', style: AppTypography.sectionTitle),
+              const SizedBox(height: 10),
+              Text(
+                'Tema Gelap Obsidian (#191719) aktif sebagai standar AffiliateClip v1. Gunakan tombol di bawah untuk mengulang Setup Awal.',
+                style: AppTypography.bodySmall,
+              ),
+              const SizedBox(height: 16),
+              SecondaryButton(
+                label: 'Buka Setup Awal',
+                icon: Icons.rocket_launch_outlined,
+                onPressed: () => context.go('/setup'),
+              ),
+            ],
+          ),
+      },
+    );
+  }
+}
