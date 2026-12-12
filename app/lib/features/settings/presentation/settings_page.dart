@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -197,6 +199,24 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ],
               ),
+              if (!kIsWeb && Platform.isWindows) ...[
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.download_for_offline_outlined, size: 17),
+                    label: const Text('Pakai Folder Downloads Windows (1-klik)'),
+                    onPressed: () {
+                      final home = Platform.environment['USERPROFILE'];
+                      if (home != null && home.isNotEmpty) {
+                        final dl = '$home\\Downloads';
+                        setState(() => _watchFolderCtrl.text = dl);
+                        _save({'watch_folder': dl});
+                      }
+                    },
+                  ),
+                ),
+              ],
               const SizedBox(height: 14),
               TextField(
                 controller: _ffmpegPathCtrl,

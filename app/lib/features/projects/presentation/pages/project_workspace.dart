@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,9 +7,10 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/app_tokens.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/widgets/app_widgets.dart';
+import '../../domain/project_entity.dart';
 import '../providers.dart';
 
-class ProjectWorkspace extends ConsumerWidget {
+class ProjectWorkspace extends ConsumerStatefulWidget {
   const ProjectWorkspace({
     super.key,
     required this.projectId,
@@ -20,6 +22,15 @@ class ProjectWorkspace extends ConsumerWidget {
   final String currentStage;
   final Widget child;
 
+  @override
+  ConsumerState<ProjectWorkspace> createState() => _ProjectWorkspaceState();
+}
+
+class _ProjectWorkspaceState extends ConsumerState<ProjectWorkspace> {
+  Timer? _pollTimer;
+  String? _lastAwaitingSceneId;
+  String? _lastAwaitingKind;
+
   static const _stages = [
     ('script', 'Script', Icons.description_outlined),
     ('keyframes', 'Keyframe', Icons.image_outlined),
@@ -29,25 +40,145 @@ class ProjectWorkspace extends ConsumerWidget {
   ];
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final projectAsync = ref.watch(projectDetailProvider(projectId));
-    final scenesAsync = ref.watch(projectScenesProvider(projectId));
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncPolling(List<SceneEntity> scenes) {
+    final awaiting = scenes
+        .where((s) => s.keyframeStatus == 'awaiting' || s.clipStatus == 'awaiting')
+        .firstOrNull;
+
+    if (awaiting != null) {
+      _lastAwaitingSceneId = awaiting.id;
+      _lastAwaitingKind = awaiting.keyframeStatus == 'awaiting' ? 'keyframe' : 'clip';
+      _pollTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
+        if (!mounted) return;
+        ref.invalidate(projectScenesProvider(widget.projectId));
+        ref.invalidate(projectAssetsProvider(widget.projectId));
+        ref.invalidate(importsListProvider);
+      });
+    } else {
+      if (_pollTimer != null) {
+        _pollTimer?.cancel();
+        _pollTimer = null;
+      }
+      // If previously awaiting scene just became 'ready', show ImportToast!
+      if (_lastAwaitingSceneId != null) {
+        final prevId = _lastAwaitingSceneId!;
+        final prevKind = _lastAwaitingKind ?? 'keyframe';
+        final arrived = scenes.where((s) => s.id == prevId).firstOrNull;
+        final becameReady = arrived != null &&
+            ((prevKind == 'keyframe' && arrived.keyframeStatus == 'ready') ||
+                (prevKind == 'clip' && arrived.clipStatus == 'ready'));
+        _lastAwaitingSceneId = null;
+        _lastAwaitingKind = null;
+        if (becameReady && mounted) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                duration: const Duration(seconds: 5),
+                content: Text('File baru masuk → Scene ${arrived.idx} siap direview!'),
+                action: SnackBarAction(
+                  label: 'Setujui',
+                  textColor: AppColors.signalGreen,
+                  onPressed: () async {
+                    final repo = await ref.read(projectRepositoryProvider.future);
+                    await repo.approveScene(arrived.id, prevKind);
+                    ref.invalidate(projectScenesProvider(widget.projectId));
+                  },
+                ),
+              ),
+            );
+          });
+        }
+      }
+    }
+  }
+
+  Future<void> _editTitleDialog(ProjectEntity project) async {
+    final ctrl = TextEditingController(text: project.title);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Ubah Judul Proyek', style: AppTypography.sectionTitle),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Judul Proyek'),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+          PrimaryButton(
+            label: 'Simpan',
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+          ),
+        ],
+      ),
+    );
+    if (updated != null && updated.isNotEmpty && updated != project.title) {
+      final repo = await ref.read(projectRepositoryProvider.future);
+      await repo.updateProject(project.id, title: updated);
+      ref.invalidate(projectDetailProvider(widget.projectId));
+      ref.invalidate(projectsListProvider);
+    }
+  }
+
+  Color? _stageIndicatorColor(
+    String stageKey,
+    List<SceneEntity> scenes,
+    List<AssetEntity> assets,
+  ) {
+    if (stageKey == 'script') {
+      return scenes.isNotEmpty ? AppColors.signalGreen : null;
+    }
+    if (stageKey == 'keyframes') {
+      if (scenes.isEmpty) return null;
+      if (scenes.any((s) => s.keyframeStatus == 'awaiting')) return AppColors.solarOrange;
+      if (scenes.any((s) => s.keyframeStatus == 'ready')) return AppColors.electricBlue;
+      if (scenes.every((s) => s.keyframeStatus == 'approved')) return AppColors.signalGreen;
+      return null;
+    }
+    if (stageKey == 'clips') {
+      if (scenes.isEmpty) return null;
+      if (scenes.any((s) => s.clipStatus == 'awaiting')) return AppColors.solarOrange;
+      if (scenes.any((s) => s.clipStatus == 'ready')) return AppColors.electricBlue;
+      if (scenes.any((s) => s.clipStatus == 'approved')) return AppColors.signalGreen;
+      return null;
+    }
+    if (stageKey == 'audio') {
+      return assets.any((a) => a.kind == 'voiceover') ? AppColors.signalGreen : null;
+    }
+    if (stageKey == 'render') {
+      return assets.any((a) => a.kind == 'render') ? AppColors.signalGreen : null;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final projectAsync = ref.watch(projectDetailProvider(widget.projectId));
+    final scenesAsync = ref.watch(projectScenesProvider(widget.projectId));
+    final assetsAsync = ref.watch(projectAssetsProvider(widget.projectId));
     final isMobile = context.isMobile;
     final pad = context.pagePadding;
 
-    final awaitingScene = scenesAsync.asData?.value.where(
-      (s) => s.keyframeStatus == 'awaiting' || s.clipStatus == 'awaiting',
-    ).firstOrNull;
+    final scenes = scenesAsync.asData?.value ?? [];
+    final assets = assetsAsync.asData?.value ?? [];
+    _syncPolling(scenes);
 
-    final approvedCount = scenesAsync.asData?.value
-            .where((s) => s.keyframeStatus == 'approved')
-            .length ??
-        0;
-    final totalScenes = scenesAsync.asData?.value.length ?? 0;
+    final awaitingScene = scenes
+        .where((s) => s.keyframeStatus == 'awaiting' || s.clipStatus == 'awaiting')
+        .firstOrNull;
+    final approvedCount = scenes.where((s) => s.keyframeStatus == 'approved').length;
+    final totalScenes = scenes.length;
 
     return Column(
       children: [
-        // Project Workspace Header (DESIGN 7.4)
+        // Project Workspace Header with inline editable title
         Container(
           padding: EdgeInsets.symmetric(horizontal: pad, vertical: 12),
           decoration: const BoxDecoration(
@@ -67,11 +198,26 @@ class ProjectWorkspace extends ConsumerWidget {
                   data: (p) => Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        p.title,
-                        style: isMobile ? AppTypography.cardTitle : AppTypography.sectionTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              p.title,
+                              style:
+                                  isMobile ? AppTypography.cardTitle : AppTypography.sectionTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            icon: const Icon(Icons.edit_outlined,
+                                size: 16, color: AppColors.textMuted),
+                            tooltip: 'Ubah judul proyek',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => _editTitleDialog(p),
+                          ),
+                        ],
                       ),
                       Text(
                         '${p.template} · ${formatDuration(p.targetDurationSec)} · Scene siap $approvedCount/$totalScenes',
@@ -80,7 +226,7 @@ class ProjectWorkspace extends ConsumerWidget {
                     ],
                   ),
                   loading: () => const SkeletonBox(width: 200, height: 24, radius: 8),
-                  error: (_, __) => Text('Proyek', style: AppTypography.sectionTitle),
+                  error: (_, _) => Text('Proyek', style: AppTypography.sectionTitle),
                 ),
               ),
               if (!isMobile)
@@ -92,7 +238,6 @@ class ProjectWorkspace extends ConsumerWidget {
           ),
         ),
 
-        // Global Awaiting Banner if a scene is awaiting file from Downloads
         if (awaitingScene != null)
           Padding(
             padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
@@ -103,19 +248,19 @@ class ProjectWorkspace extends ConsumerWidget {
                 final repo = await ref.read(projectRepositoryProvider.future);
                 final kind = awaitingScene.keyframeStatus == 'awaiting' ? 'keyframe' : 'clip';
                 await repo.awaitScene(awaitingScene.id, kind, cancel: true);
-                ref.invalidate(projectScenesProvider(projectId));
+                ref.invalidate(projectScenesProvider(widget.projectId));
               },
             ),
           ),
 
-        // Stage Content + Floating StageDock (DESIGN 4.2 & 7.4)
+        // Stage Content + Floating StageDock with live status dots
         Expanded(
           child: Stack(
             children: [
               Positioned.fill(
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 76),
-                  child: child,
+                  child: widget.child,
                 ),
               ),
               Positioned(
@@ -139,9 +284,11 @@ class ProjectWorkspace extends ConsumerWidget {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: _stages.map((st) {
-                              final active = st.$1 == currentStage;
+                              final active = st.$1 == widget.currentStage;
+                              final dotColor = _stageIndicatorColor(st.$1, scenes, assets);
                               return InkWell(
-                                onTap: () => context.go('/projects/$projectId/${st.$1}'),
+                                onTap: () =>
+                                    context.go('/projects/${widget.projectId}/${st.$1}'),
                                 borderRadius: BorderRadius.circular(AppDimens.radiusPill),
                                 child: AnimatedContainer(
                                   duration: AppMotion.fast,
@@ -173,6 +320,17 @@ class ProjectWorkspace extends ConsumerWidget {
                                               : AppColors.textSecondary,
                                         ),
                                       ),
+                                      if (dotColor != null) ...[
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          width: 7,
+                                          height: 7,
+                                          decoration: BoxDecoration(
+                                            color: dotColor,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),

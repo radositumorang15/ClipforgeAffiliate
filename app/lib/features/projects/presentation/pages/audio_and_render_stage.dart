@@ -93,7 +93,11 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
     });
     try {
       final repo = await ref.read(projectRepositoryProvider.future);
-      final job = await repo.triggerRender(widget.projectId, mode: 'preview');
+      final job = await repo.triggerRender(
+        widget.projectId,
+        mode: 'preview',
+        musicVolume: _musicVolume,
+      );
       ref.invalidate(jobsListProvider);
 
       for (var i = 0; i < 180; i++) {
@@ -198,7 +202,11 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
     setState(() => _rendering = true);
     try {
       final repo = await ref.read(projectRepositoryProvider.future);
-      final job = await repo.triggerRender(widget.projectId, mode: mode);
+      final job = await repo.triggerRender(
+        widget.projectId,
+        mode: mode,
+        musicVolume: _musicVolume,
+      );
       ref.invalidate(jobsListProvider);
       if (mounted) {
         final done = await showJobProgressDialog(
@@ -696,6 +704,9 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
               value: _musicVolume,
               activeColor: AppColors.solarOrange,
               onChanged: (v) => setState(() => _musicVolume = v),
+              onChangeEnd: hasMusic
+                  ? (_) => _autoSyncPreview(label: 'Menyesuaikan volume musik...')
+                  : null,
             ),
             const Divider(height: 20),
             SwitchListTile(

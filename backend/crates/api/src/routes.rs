@@ -979,6 +979,7 @@ async fn upload_project_music(
 struct RenderRequestBody {
     #[serde(default = "default_preview")]
     mode: String, // "preview" | "final"
+    music_volume: Option<f32>,
 }
 fn default_preview() -> String {
     "preview".into()
@@ -996,7 +997,10 @@ async fn render_project(
     } else {
         JobKind::RenderPreview
     };
-    let job = s.job_service.enqueue(Some(project_id), kind, None).await?;
+    let payload = body
+        .music_volume
+        .map(|v| json!({ "music_volume": v.clamp(0.0, 1.0) }).to_string());
+    let job = s.job_service.enqueue(Some(project_id), kind, payload).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 

@@ -39,6 +39,7 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
   PromptBundleEntity? _activeBundle;
   bool _loadingPrompt = false;
   bool _dragging = false;
+  bool _autoLoadedInitial = false;
 
   Future<void> _loadPrompt(SceneEntity scene) async {
     setState(() {
@@ -110,15 +111,33 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
     await _uploadPath(scene, path);
   }
 
-  Future<void> _approve(SceneEntity scene) async {
+  Future<void> _approve(SceneEntity scene, List<SceneEntity> allScenes) async {
     try {
       final repo = await ref.read(projectRepositoryProvider.future);
       await repo.approveScene(scene.id, widget.kind);
       ref.invalidate(projectScenesProvider(widget.projectId));
+
+      // Auto-advance to next pending/ready scene (DESIGN 8.1)
+      final nextScene = allScenes.where((s) {
+        if (s.id == scene.id) return false;
+        final st = widget.isKeyframe ? s.keyframeStatus : s.clipStatus;
+        final unlocked = widget.isKeyframe || s.keyframeStatus == 'approved';
+        return unlocked && st != 'approved';
+      }).firstOrNull;
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Scene ${scene.idx} disetujui!')),
+          SnackBar(
+            content: Text(
+              nextScene != null
+                  ? 'Scene ${scene.idx} disetujui! Lanjut ke Scene ${nextScene.idx}.'
+                  : 'Scene ${scene.idx} disetujui! Semua scene sudah siap.',
+            ),
+          ),
         );
+        if (nextScene != null) {
+          _loadPrompt(nextScene);
+        }
       }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
@@ -278,8 +297,27 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
           );
         }
 
+        final firstUnfinished = scenes.where((s) {
+          final st = widget.isKeyframe ? s.keyframeStatus : s.clipStatus;
+          return st != 'approved';
+        }).firstOrNull;
         final selectedScene =
-            scenes.where((s) => s.id == _selectedSceneId).firstOrNull ?? scenes.first;
+            scenes.where((s) => s.id == _selectedSceneId).firstOrNull ??
+                firstUnfinished ??
+                scenes.first;
+
+        // Auto-load prompt on first open so user sees prompt immediately without extra click
+        if (!_autoLoadedInitial &&
+            !_loadingPrompt &&
+            (widget.isKeyframe || selectedScene.keyframeStatus == 'approved')) {
+          _autoLoadedInitial = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _activeBundle?.sceneId != selectedScene.id) {
+              _loadPrompt(selectedScene);
+            }
+          });
+        }
+
         final scene1 = scenes.first;
         final assets = assetsAsync.asData?.value ?? [];
         final assetById = {for (final a in assets) a.id: a};
@@ -332,10 +370,10 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
                     onTap: () {
                       _loadPrompt(scene);
                       if (!isDesktop) {
-                        _openMobilePromptSheet(context, scene, scene1, assetById, conn);
+                        _openMobilePromptSheet(context, scene, scene1, scenes, assetById, conn);
                       }
                     },
-                    onApprove: status == SceneStatus.ready ? () => _approve(scene) : null,
+                    onApprove: status == SceneStatus.ready ? () => _approve(scene, scenes) : null,
                     onRegenerate: (status == SceneStatus.ready || status == SceneStatus.approved)
                         ? () => _regenerate(scene)
                         : null,
@@ -385,7 +423,7 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
                 border: Border(left: BorderSide(color: AppColors.strokeSubtle)),
               ),
               child: SingleChildScrollView(
-                child: _buildPromptPanel(selectedScene, scene1, assetById, conn),
+                child: _buildPromptPanel(selectedScene, scene1, scenes, assetById, conn),
               ),
             ),
           ],
@@ -403,6 +441,7 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
     BuildContext context,
     SceneEntity scene,
     SceneEntity scene1,
+    List<SceneEntity> allScenes,
     Map<String, AssetEntity> assetById,
     BackendConnection? conn,
   ) {
@@ -420,7 +459,7 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
         maxChildSize: 0.92,
         builder: (_, ctrl) => SingleChildScrollView(
           controller: ctrl,
-          child: _buildPromptPanel(scene, scene1, assetById, conn),
+          child: _buildPromptPanel(scene, scene1, allScenes, assetById, conn),
         ),
       ),
     );
@@ -429,6 +468,7 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
   Widget _buildPromptPanel(
     SceneEntity scene,
     SceneEntity scene1,
+    List<SceneEntity> allScenes,
     Map<String, AssetEntity> assetById,
     BackendConnection? conn,
   ) {
@@ -625,7 +665,7 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
                     child: PrimaryButton(
                       label: 'Setujui',
                       icon: Icons.check_rounded,
-                      onPressed: () => _approve(scene),
+                      onPressed: () => _approve(scene, allScenes),
                     ),
                   ),
                   const SizedBox(width: 8),

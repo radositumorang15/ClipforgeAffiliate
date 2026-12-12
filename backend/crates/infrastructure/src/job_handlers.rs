@@ -221,7 +221,7 @@ impl JobHandler for RenderJobHandler {
         };
         let out_rel = format!("projects/{project_id}/renders/{filename}");
 
-        let plan = RenderPlanner::build_plan(
+        let mut plan = RenderPlanner::build_plan(
             &project,
             &scenes,
             &assets,
@@ -230,6 +230,14 @@ impl JobHandler for RenderJobHandler {
             Some(ass_rel),
             out_rel.clone(),
         )?;
+
+        if let Some(ref raw_payload) = ctx.job.payload {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_payload) {
+                if let Some(vol) = val.get("music_volume").and_then(|v| v.as_f64()) {
+                    plan.music_volume = (vol as f32).clamp(0.0, 1.0);
+                }
+            }
+        }
 
         let ctx_arc = Arc::new(ctx);
         let ctx_for_cb = ctx_arc.clone();

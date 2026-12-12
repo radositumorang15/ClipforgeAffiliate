@@ -286,9 +286,15 @@ class ProjectRepositoryImpl {
     return _assetFromMap(data);
   }
 
-  Future<JobEntity> triggerRender(String projectId, {String mode = 'preview'}) async {
-    final data = await _api.post('/projects/$projectId/render', data: {'mode': mode})
-        as Map<String, dynamic>;
+  Future<JobEntity> triggerRender(
+    String projectId, {
+    String mode = 'preview',
+    double? musicVolume,
+  }) async {
+    final data = await _api.post('/projects/$projectId/render', data: {
+      'mode': mode,
+      if (musicVolume != null) 'music_volume': musicVolume,
+    }) as Map<String, dynamic>;
     return _jobFromMap(data);
   }
 

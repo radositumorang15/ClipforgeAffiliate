@@ -14,15 +14,24 @@ import '../domain/character_entity.dart';
 class CharactersPage extends ConsumerWidget {
   const CharactersPage({super.key});
 
-  Future<void> _showCreateDialog(BuildContext context, WidgetRef ref) async {
-    final nameCtrl = TextEditingController();
-    final promptCtrl = TextEditingController();
-    final negCtrl = TextEditingController(text: 'tanpa kacamata tambahan, tidak ada teks di gambar');
+  Future<void> _showCharacterDialog(
+    BuildContext context,
+    WidgetRef ref, {
+    CharacterEntity? existing,
+  }) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final promptCtrl = TextEditingController(text: existing?.identityPrompt ?? '');
+    final negCtrl = TextEditingController(
+      text: existing?.negativeNotes ?? 'tanpa kacamata tambahan, tidak ada teks di gambar',
+    );
 
-    final created = await showDialog<bool>(
+    final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Karakter Baru', style: AppTypography.sectionTitle),
+        title: Text(
+          existing == null ? 'Karakter Baru' : 'Edit Karakter',
+          style: AppTypography.sectionTitle,
+        ),
         content: SizedBox(
           width: 440,
           child: SingleChildScrollView(
@@ -64,18 +73,30 @@ class CharactersPage extends ConsumerWidget {
             onPressed: () async {
               if (nameCtrl.text.trim().isEmpty || promptCtrl.text.trim().isEmpty) return;
               final repo = await ref.read(characterRepositoryProvider.future);
-              await repo.create(
-                name: nameCtrl.text.trim(),
-                identityPrompt: promptCtrl.text.trim(),
-                negativeNotes: negCtrl.text.trim(),
-              );
+              if (existing == null) {
+                await repo.create(
+                  name: nameCtrl.text.trim(),
+                  identityPrompt: promptCtrl.text.trim(),
+                  negativeNotes: negCtrl.text.trim(),
+                );
+              } else {
+                await repo.update(
+                  existing.id,
+                  name: nameCtrl.text.trim(),
+                  identityPrompt: promptCtrl.text.trim(),
+                  negativeNotes: negCtrl.text.trim(),
+                );
+              }
               if (ctx.mounted) Navigator.pop(ctx, true);
             },
           ),
         ],
       ),
     );
-    if (created == true) ref.invalidate(charactersListProvider);
+    if (saved == true) {
+      ref.invalidate(charactersListProvider);
+      if (existing != null) ref.invalidate(characterDetailProvider(existing.id));
+    }
   }
 
   @override
@@ -103,7 +124,7 @@ class CharactersPage extends ConsumerWidget {
               PrimaryButton(
                 label: context.isMobile ? 'Baru' : 'Tambah Karakter',
                 icon: Icons.add_rounded,
-                onPressed: () => _showCreateDialog(context, ref),
+                onPressed: () => _showCharacterDialog(context, ref),
               ),
             ],
           ),
@@ -117,7 +138,7 @@ class CharactersPage extends ConsumerWidget {
                     title: 'Belum ada karakter',
                     description: 'Buat karakter AI pertamamu lengkap dengan identity_prompt dan foto referensi.',
                     actionLabel: 'Buat Karakter',
-                    onAction: () => _showCreateDialog(context, ref),
+                    onAction: () => _showCharacterDialog(context, ref),
                   );
                 }
                 return GridView.builder(
@@ -145,12 +166,63 @@ class CharactersPage extends ConsumerWidget {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Expanded(
-                              child: thumb != null
-                                  ? Image.network(thumb, headers: conn?.authHeaders, fit: BoxFit.cover)
-                                  : Container(
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  if (thumb != null)
+                                    Image.network(thumb,
+                                        headers: conn?.authHeaders, fit: BoxFit.cover)
+                                  else
+                                    Container(
                                       color: AppColors.obsidian,
-                                      child: const Icon(Icons.person_rounded, size: 48, color: AppColors.charcoalMid),
+                                      child: const Icon(Icons.person_rounded,
+                                          size: 48, color: AppColors.charcoalMid),
                                     ),
+                                  Positioned(
+                                    top: 10,
+                                    right: 10,
+                                    child: Row(
+                                      children: [
+                                        GlassCircleButton(
+                                          size: 32,
+                                          icon: Icons.edit_outlined,
+                                          tooltip: 'Edit karakter',
+                                          onPressed: () =>
+                                              _showCharacterDialog(context, ref, existing: c),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        GlassCircleButton(
+                                          size: 32,
+                                          icon: Icons.delete_outline_rounded,
+                                          iconColor: AppColors.dangerRed,
+                                          tooltip: 'Hapus karakter',
+                                          onPressed: () async {
+                                            final ok = await showConfirmDialog(
+                                              context,
+                                              title: 'Hapus "${c.name}"?',
+                                              message:
+                                                  'Karakter beserta foto referensi & lemarinya akan dihapus.',
+                                            );
+                                            if (!ok) return;
+                                            try {
+                                              final repo = await ref
+                                                  .read(characterRepositoryProvider.future);
+                                              await repo.delete(c.id);
+                                              ref.invalidate(charactersListProvider);
+                                            } catch (e) {
+                                              if (context.mounted) {
+                                                ScaffoldMessenger.of(context).showSnackBar(
+                                                  SnackBar(content: Text('Gagal hapus: $e')),
+                                                );
+                                              }
+                                            }
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                             Padding(
                               padding: const EdgeInsets.all(14),

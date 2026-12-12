@@ -7,24 +7,36 @@ import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/responsive.dart';
 import '../../../core/widgets/app_widgets.dart';
 import '../../projects/presentation/providers.dart';
+import '../domain/product_entity.dart';
 
 class ProductsPage extends ConsumerWidget {
   const ProductsPage({super.key});
 
-  Future<void> _showCreateDialog(BuildContext context, WidgetRef ref) async {
-    final nameCtrl = TextEditingController();
-    final catCtrl = TextEditingController();
-    final priceCtrl = TextEditingController();
-    final ctaCtrl = TextEditingController(text: 'Cek keranjang kuning sekarang!');
-    final benefitsCtrl = TextEditingController();
-    bool isWearable = false;
-    String platform = 'tiktok';
+  Future<void> _showProductDialog(
+    BuildContext context,
+    WidgetRef ref, {
+    ProductEntity? existing,
+  }) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final catCtrl = TextEditingController(text: existing?.category ?? '');
+    final priceCtrl = TextEditingController(text: existing?.price ?? '');
+    final ctaCtrl = TextEditingController(
+      text: existing?.cta ?? 'Cek keranjang kuning sekarang!',
+    );
+    final benefitsCtrl = TextEditingController(
+      text: existing?.benefits.join('\n') ?? '',
+    );
+    bool isWearable = existing?.isWearable ?? false;
+    String platform = existing?.platform ?? 'tiktok';
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
-          title: Text('Tambah Produk Affiliate', style: AppTypography.sectionTitle),
+          title: Text(
+            existing == null ? 'Tambah Produk Affiliate' : 'Edit Produk',
+            style: AppTypography.sectionTitle,
+          ),
           content: SizedBox(
             width: 460,
             child: SingleChildScrollView(
@@ -32,9 +44,13 @@ class ProductsPage extends ConsumerWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nama Produk')),
+                  TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(labelText: 'Nama Produk')),
                   const SizedBox(height: 10),
-                  TextField(controller: catCtrl, decoration: const InputDecoration(labelText: 'Kategori')),
+                  TextField(
+                      controller: catCtrl,
+                      decoration: const InputDecoration(labelText: 'Kategori')),
                   const SizedBox(height: 10),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -67,7 +83,8 @@ class ProductsPage extends ConsumerWidget {
                       Expanded(
                         child: TextField(
                           controller: priceCtrl,
-                          decoration: const InputDecoration(labelText: 'Harga', hintText: 'Rp149.000'),
+                          decoration:
+                              const InputDecoration(labelText: 'Harga', hintText: 'Rp149.000'),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -103,15 +120,28 @@ class ProductsPage extends ConsumerWidget {
                     .where((e) => e.isNotEmpty)
                     .toList();
                 final repo = await ref.read(productRepositoryProvider.future);
-                await repo.create(
-                  name: nameCtrl.text.trim(),
-                  category: catCtrl.text.trim().isEmpty ? null : catCtrl.text.trim(),
-                  isWearable: isWearable,
-                  benefits: benefits,
-                  price: priceCtrl.text.trim().isEmpty ? null : priceCtrl.text.trim(),
-                  cta: ctaCtrl.text.trim().isEmpty ? null : ctaCtrl.text.trim(),
-                  platform: platform,
-                );
+                if (existing == null) {
+                  await repo.create(
+                    name: nameCtrl.text.trim(),
+                    category: catCtrl.text.trim().isEmpty ? null : catCtrl.text.trim(),
+                    isWearable: isWearable,
+                    benefits: benefits,
+                    price: priceCtrl.text.trim().isEmpty ? null : priceCtrl.text.trim(),
+                    cta: ctaCtrl.text.trim().isEmpty ? null : ctaCtrl.text.trim(),
+                    platform: platform,
+                  );
+                } else {
+                  await repo.update(
+                    existing.id,
+                    name: nameCtrl.text.trim(),
+                    category: catCtrl.text.trim().isEmpty ? null : catCtrl.text.trim(),
+                    isWearable: isWearable,
+                    benefits: benefits,
+                    price: priceCtrl.text.trim().isEmpty ? null : priceCtrl.text.trim(),
+                    cta: ctaCtrl.text.trim().isEmpty ? null : ctaCtrl.text.trim(),
+                    platform: platform,
+                  );
+                }
                 if (ctx.mounted) Navigator.pop(ctx, true);
               },
             ),
@@ -147,7 +177,7 @@ class ProductsPage extends ConsumerWidget {
               PrimaryButton(
                 label: context.isMobile ? 'Baru' : 'Tambah Produk',
                 icon: Icons.add_rounded,
-                onPressed: () => _showCreateDialog(context, ref),
+                onPressed: () => _showProductDialog(context, ref),
               ),
             ],
           ),
@@ -161,7 +191,7 @@ class ProductsPage extends ConsumerWidget {
                     title: 'Belum ada produk',
                     description: 'Masukkan foto, keunggulan, harga, dan CTA produk affiliate-mu.',
                     actionLabel: 'Tambah Produk',
-                    onAction: () => _showCreateDialog(context, ref),
+                    onAction: () => _showProductDialog(context, ref),
                   );
                 }
                 return GridView.builder(
@@ -210,18 +240,60 @@ class ProductsPage extends ConsumerWidget {
                                 Positioned(
                                   top: 10,
                                   right: 10,
-                                  child: GlassCircleButton(
-                                    size: 34,
-                                    icon: Icons.add_a_photo_outlined,
-                                    tooltip: 'Unggah foto produk',
-                                    onPressed: () async {
-                                      final res = await FilePicker.pickFiles(type: FileType.image);
-                                      final path = res.firstOrNull?.path;
-                                      if (path == null) return;
-                                      final repo = await ref.read(productRepositoryProvider.future);
-                                      await repo.uploadPhoto(p.id, path);
-                                      ref.invalidate(productsListProvider);
-                                    },
+                                  child: Row(
+                                    children: [
+                                      GlassCircleButton(
+                                        size: 32,
+                                        icon: Icons.add_a_photo_outlined,
+                                        tooltip: 'Unggah foto produk',
+                                        onPressed: () async {
+                                          final res =
+                                              await FilePicker.pickFiles(type: FileType.image);
+                                          final path = res.firstOrNull?.path;
+                                          if (path == null) return;
+                                          final repo =
+                                              await ref.read(productRepositoryProvider.future);
+                                          await repo.uploadPhoto(p.id, path);
+                                          ref.invalidate(productsListProvider);
+                                        },
+                                      ),
+                                      const SizedBox(width: 6),
+                                      GlassCircleButton(
+                                        size: 32,
+                                        icon: Icons.edit_outlined,
+                                        tooltip: 'Edit produk',
+                                        onPressed: () =>
+                                            _showProductDialog(context, ref, existing: p),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      GlassCircleButton(
+                                        size: 32,
+                                        icon: Icons.delete_outline_rounded,
+                                        iconColor: AppColors.dangerRed,
+                                        tooltip: 'Hapus produk',
+                                        onPressed: () async {
+                                          final ok = await showConfirmDialog(
+                                            context,
+                                            title: 'Hapus "${p.name}"?',
+                                            message:
+                                                'Produk beserta fotonya akan dihapus permanen.',
+                                          );
+                                          if (!ok) return;
+                                          try {
+                                            final repo =
+                                                await ref.read(productRepositoryProvider.future);
+                                            await repo.delete(p.id);
+                                            ref.invalidate(productsListProvider);
+                                          } catch (e) {
+                                            if (context.mounted) {
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(content: Text('Gagal hapus: $e')),
+                                              );
+                                            }
+                                          }
+                                        },
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ],
