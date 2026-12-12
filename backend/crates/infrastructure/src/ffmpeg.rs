@@ -152,7 +152,7 @@ impl MediaProcessor for FfmpegMediaProcessor {
         let mut normalized_files: Vec<PathBuf> = Vec::with_capacity(plan.segments.len());
         let total_segments = plan.segments.len().max(1) as f64;
 
-        // Stage 1: Normalize each segment to target resolution & fps (PRD 7.6 & 11)
+        // Stage 1: Normalize each shot to target resolution & fps with trim_in & punch-in crop
         for (i, seg) in plan.segments.iter().enumerate() {
             let input_abs = self.storage.resolve_safe(&seg.input_path)?;
             let seg_out = tmp_dir.join(format!("seg_{i:03}.mp4"));
@@ -161,10 +161,11 @@ impl MediaProcessor for FfmpegMediaProcessor {
             cmd.arg("-y");
 
             if seg.is_image_fallback {
-                // Ken Burns slow zoom effect on still keyframe
                 let frames = (seg.duration_sec * (plan.fps as f64)).round().max(30.0) as i32;
+                let z_start = seg.punch_in_start.clamp(1.0, 1.3);
+                let z_delta = (seg.punch_in_end - z_start).clamp(0.0, 0.25);
                 let vf = format!(
-                    "scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},zoompan=z='min(zoom+0.0012,1.15)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps},format=yuv420p",
+                    "scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},zoompan=z='{z_start:.3}+{z_delta:.3}*on/{frames}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps},format=yuv420p",
                     w = plan.width,
                     h = plan.height,
                     fps = plan.fps
@@ -175,8 +176,17 @@ impl MediaProcessor for FfmpegMediaProcessor {
                     .args(["-vf", &vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22"])
                     .arg(&seg_out);
             } else {
+                // Trim dead start frames (0.25-0.35s) and apply crisp punch-in crop on Shot B
+                if seg.trim_in_sec > 0.01 {
+                    cmd.args(["-ss", &format!("{:.3}", seg.trim_in_sec)]);
+                }
+                let zoom = seg.punch_in_end.clamp(1.0, 1.25);
+                let scaled_w = ((plan.width as f64) * zoom).round() as i32;
+                let scaled_h = ((plan.height as f64) * zoom).round() as i32;
                 let vf = format!(
-                    "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=#191719,fps={fps},format=yuv420p",
+                    "scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={w}:{h}:(iw-{w})/2:(ih-{h})/2,fps={fps},format=yuv420p",
+                    sw = scaled_w,
+                    sh = scaled_h,
                     w = plan.width,
                     h = plan.height,
                     fps = plan.fps
@@ -198,8 +208,8 @@ impl MediaProcessor for FfmpegMediaProcessor {
 
             if !status.success() {
                 return Err(DomainError::Internal(format!(
-                    "FFmpeg gagal menormalisasi scene {}",
-                    seg.scene_idx
+                    "FFmpeg gagal menormalisasi scene {} shot {}",
+                    seg.scene_idx, seg.shot_idx
                 )));
             }
             normalized_files.push(seg_out);
@@ -217,7 +227,7 @@ impl MediaProcessor for FfmpegMediaProcessor {
             .await
             .map_err(|e| DomainError::Storage(e.to_string()))?;
 
-        // Stage 3: Final concat + audio mix + ASS burn + encode
+        // Stage 3: Final concat + silence-trimmed voiceover + sidechain ducking + room tone + karaoke ASS
         let output_abs = self.storage.resolve_safe(&plan.output_path)?;
         if let Some(parent) = output_abs.parent() {
             tokio::fs::create_dir_all(parent)
@@ -231,20 +241,21 @@ impl MediaProcessor for FfmpegMediaProcessor {
             .args(["-y", "-f", "concat", "-safe", "0", "-i"])
             .arg(&concat_list);
 
-        let mut audio_inputs = 0usize;
+        let mut has_vo = false;
+        let mut has_music = false;
         if let Some(ref vo) = plan.voiceover_path {
             if let Ok(vo_abs) = self.storage.resolve_safe(vo) {
                 if vo_abs.exists() {
                     final_cmd.arg("-i").arg(vo_abs);
-                    audio_inputs += 1;
+                    has_vo = true;
                 }
             }
         }
         if let Some(ref mus) = plan.music_path {
             if let Ok(mus_abs) = self.storage.resolve_safe(mus) {
                 if mus_abs.exists() {
-                    final_cmd.arg("-i").arg(mus_abs);
-                    audio_inputs += 1;
+                    final_cmd.args(["-stream_loop", "-1", "-i"]).arg(mus_abs);
+                    has_music = true;
                 }
             }
         }
@@ -261,13 +272,38 @@ impl MediaProcessor for FfmpegMediaProcessor {
             }
         }
 
-        if audio_inputs == 2 {
+        // Voiceover cleanup: trim silences > 0.35s + normalize to 44.1kHz stereo
+        let vo_filter = if plan.trim_silences {
+            "silenceremove=stop_periods=-1:stop_duration=0.35:stop_threshold=-40dB,aresample=44100,aformat=channel_layouts=stereo"
+        } else {
+            "aresample=44100,aformat=channel_layouts=stereo"
+        };
+
+        if has_vo && has_music {
+            let room_chain = if plan.add_room_tone {
+                ";anoisesrc=c=pink:r=44100:a=0.0018[rt];[mix][rt]amix=inputs=2:duration=first[aout]"
+            } else {
+                ";[mix]anull[aout]"
+            };
+            let fc = if plan.duck_music {
+                format!(
+                    "[1:a]{vo_filter},asplit=2[vo_main][vo_sc];\
+                     [2:a]aresample=44100,aformat=channel_layouts=stereo,volume={vol:.2}[mus];\
+                     [mus][vo_sc]sidechaincompress=threshold=0.05:ratio=8:attack=20:release=300[ducked];\
+                     [vo_main][ducked]amix=inputs=2:duration=first[mix]{room_chain}",
+                    vol = plan.music_volume
+                )
+            } else {
+                format!(
+                    "[1:a]{vo_filter}[vo_main];\
+                     [2:a]aresample=44100,aformat=channel_layouts=stereo,volume={vol:.2}[mus];\
+                     [vo_main][mus]amix=inputs=2:duration=first[mix]{room_chain}",
+                    vol = plan.music_volume
+                )
+            };
             final_cmd.args([
                 "-filter_complex",
-                &format!(
-                    "[1:a]volume=1.0[vo];[2:a]volume={:.2}[bg];[vo][bg]amix=inputs=2:duration=first[aout]",
-                    plan.music_volume
-                ),
+                &fc,
                 "-map",
                 "0:v",
                 "-map",
@@ -276,9 +312,43 @@ impl MediaProcessor for FfmpegMediaProcessor {
                 "aac",
                 "-b:a",
                 "128k",
+                "-shortest",
             ]);
-        } else if audio_inputs == 1 {
-            final_cmd.args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "128k", "-shortest"]);
+        } else if has_vo {
+            let fc = if plan.add_room_tone {
+                format!(
+                    "[1:a]{vo_filter}[vo];anoisesrc=c=pink:r=44100:a=0.0018[rt];[vo][rt]amix=inputs=2:duration=first[aout]"
+                )
+            } else {
+                format!("[1:a]{vo_filter}[aout]")
+            };
+            final_cmd.args([
+                "-filter_complex",
+                &fc,
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-shortest",
+            ]);
+        } else if has_music {
+            final_cmd.args([
+                "-filter_complex",
+                &format!("[1:a]volume={:.2}[aout]", plan.music_volume),
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-shortest",
+            ]);
         } else {
             final_cmd.args(["-map", "0:v", "-an"]);
         }

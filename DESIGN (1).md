@@ -420,8 +420,9 @@ Langkah dengan `Stepper` pill:
 ### 7.8 `/projects/:id/audio` — Audio
 
 - **Layout**: kiri = naskah per scene (narasi + durasi aktual), kanan = pengaturan suara; bawah = `TimelineTrack` narasi (biru) dan musik (oranye) dengan waveform.
-- **Voiceover**: pilih provider (rekam/import, TTS lokal, Gemini TTS bila tersedia), kecepatan, jeda antar scene, tombol **Generate / Import audio**, dengarkan per scene.
-- **Musik** (opsional): impor file, volume slider (default rendah).
+- **Voiceover**: pilih provider (TTS Neural Indonesia `Gadis`/`Ardi`, impor rekaman sendiri), kecepatan, jeda antar scene, tombol **Generate TTS AI / Impor Rekaman**, otomatis tersinkron ke preview.
+- **Gaya Editing & Pacing**: pilihan chip **Cepat (2.5–3s)**, **Showcase (3–4s)**, dan **Santai (4–5s)** di `InspectorPanel` yang mengatur panjang shot, punch-in, J-cut `0.25s`, karaoke ASS, trim jeda `>0.35s`, serta sidechain ducking musik + room tone.
+- **Musik** (opsional): impor file, volume slider (terhubung langsung ke FFmpeg ducking).
 - **Subtitle**: pratinjau pembagian baris, dapat diedit; pilih `StylePresetCard`.
 - **Peringatan**: narasi lebih panjang dari durasi scene ditandai merah di timeline.
 - **API**: `POST /projects/{id}/voiceover`, `GET/PUT /projects/{id}/scenes`.

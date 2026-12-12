@@ -290,10 +290,12 @@ class ProjectRepositoryImpl {
     String projectId, {
     String mode = 'preview',
     double? musicVolume,
+    String? editingPreset,
   }) async {
     final data = await _api.post('/projects/$projectId/render', data: {
       'mode': mode,
       if (musicVolume != null) 'music_volume': musicVolume,
+      if (editingPreset != null) 'editing_preset': editingPreset,
     }) as Map<String, dynamic>;
     return _jobFromMap(data);
   }

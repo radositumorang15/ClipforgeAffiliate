@@ -980,6 +980,7 @@ struct RenderRequestBody {
     #[serde(default = "default_preview")]
     mode: String, // "preview" | "final"
     music_volume: Option<f32>,
+    editing_preset: Option<String>, // "cepat" | "showcase" | "santai"
 }
 fn default_preview() -> String {
     "preview".into()
@@ -997,10 +998,15 @@ async fn render_project(
     } else {
         JobKind::RenderPreview
     };
-    let payload = body
-        .music_volume
-        .map(|v| json!({ "music_volume": v.clamp(0.0, 1.0) }).to_string());
-    let job = s.job_service.enqueue(Some(project_id), kind, payload).await?;
+    let payload = json!({
+        "music_volume": body.music_volume.unwrap_or(0.14).clamp(0.0, 1.0),
+        "editing_preset": body.editing_preset.unwrap_or_else(|| "showcase".into()),
+    })
+    .to_string();
+    let job = s
+        .job_service
+        .enqueue(Some(project_id), kind, Some(payload))
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 

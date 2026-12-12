@@ -39,7 +39,8 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
   double _playheadSec = 0.0;
   double _speed = 1.0;
   bool _playing = false;
-  double _musicVolume = 0.18;
+  double _musicVolume = 0.14;
+  String _editingPreset = 'showcase'; // cepat | showcase | santai
   bool _rendering = false;
   bool _autoSyncing = false;
   double _autoSyncProgress = 0.0;
@@ -97,6 +98,7 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
         widget.projectId,
         mode: 'preview',
         musicVolume: _musicVolume,
+        editingPreset: _editingPreset,
       );
       ref.invalidate(jobsListProvider);
 
@@ -206,6 +208,7 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
         widget.projectId,
         mode: mode,
         musicVolume: _musicVolume,
+        editingPreset: _editingPreset,
       );
       ref.invalidate(jobsListProvider);
       if (mounted) {
@@ -663,6 +666,38 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
           children: [
             Text('Inspector', style: AppTypography.sectionTitle),
             const SizedBox(height: 12),
+            Text('Gaya Editing & Pacing', style: AppTypography.label),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                ('cepat', 'Cepat (2.5–3s)'),
+                ('showcase', 'Showcase (3–4s)'),
+                ('santai', 'Santai (4–5s)'),
+              ].map((p) {
+                final active = _editingPreset == p.$1;
+                return ChoiceChip(
+                  label: Text(p.$2),
+                  selected: active,
+                  selectedColor: AppColors.pureWhite,
+                  labelStyle: AppTypography.caption.copyWith(
+                    color: active ? AppColors.obsidian : AppColors.textSecondary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  onSelected: (_) {
+                    setState(() => _editingPreset = p.$1);
+                    _autoSyncPreview(label: 'Menerapkan preset ${p.$2}...');
+                  },
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Otomatis: trim jeda >0.35s, multi-shot punch-in, J-cut 0.25s, karaoke ASS & sidechain ducking.',
+              style: AppTypography.caption,
+            ),
+            const Divider(height: 20),
             Text('Suara Voiceover AI (Indonesia)', style: AppTypography.label),
             const SizedBox(height: 8),
             DropdownButtonFormField<String>(

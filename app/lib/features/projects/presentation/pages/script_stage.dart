@@ -130,6 +130,12 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
     final visualCtrl = TextEditingController(text: existing?.visualDescription ?? '');
     final camCtrl = TextEditingController(text: existing?.cameraMotion ?? 'Slow zoom in');
     double dur = existing?.durationSec ?? 5.0;
+    String? selectedOutfitId = existing?.outfitId;
+
+    final project = ref.read(projectDetailProvider(widget.projectId)).asData?.value;
+    final outfits = project != null
+        ? (ref.read(characterOutfitsProvider(project.characterId)).asData?.value ?? [])
+        : [];
 
     final saved = await showDialog<SceneEntity>(
       context: context,
@@ -189,6 +195,28 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
                       activeColor: AppColors.electricBlue,
                       onChanged: (v) => setDlg(() => dur = v),
                     ),
+                    if (outfits.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String?>(
+                        initialValue: selectedOutfitId,
+                        decoration: const InputDecoration(
+                          labelText: 'Override Outfit Scene (misal polos saat unboxing)',
+                        ),
+                        items: [
+                          const DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text('Ikut outfit default proyek'),
+                          ),
+                          ...outfits.map(
+                            (o) => DropdownMenuItem<String?>(
+                              value: o.id,
+                              child: Text('Lemari: ${o.name}'),
+                            ),
+                          ),
+                        ],
+                        onChanged: (v) => setDlg(() => selectedOutfitId = v),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -205,6 +233,7 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
                           onScreenText: overlayCtrl.text.trim(),
                           visualDescription: visualCtrl.text.trim(),
                           cameraMotion: camCtrl.text.trim(),
+                          outfitId: selectedOutfitId,
                           durationSec: dur,
                         )
                       : SceneEntity(
@@ -215,6 +244,7 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
                           onScreenText: overlayCtrl.text.trim(),
                           visualDescription: visualCtrl.text.trim(),
                           cameraMotion: camCtrl.text.trim(),
+                          outfitId: selectedOutfitId,
                           durationSec: dur,
                           keyframeStatus: 'pending',
                           clipStatus: 'pending',

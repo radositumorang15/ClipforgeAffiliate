@@ -200,8 +200,22 @@ impl JobHandler for RenderJobHandler {
         let scenes = self.scenes.list_by_project(project_id).await?;
         let assets = self.assets.list_by_project(project_id).await?;
 
-        // Generate ASS subtitles
-        let ass_content = RenderPlanner::generate_ass_subtitles(&scenes, project.ai_label);
+        let payload_json = ctx
+            .job
+            .payload
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+
+        let editing_preset = EditingPreset::from_str_opt(
+            payload_json
+                .as_ref()
+                .and_then(|v| v.get("editing_preset"))
+                .and_then(|v| v.as_str()),
+        );
+
+        // Generate Karaoke ASS subtitles with J-cut & animated pop-in overlay badge
+        let ass_content =
+            RenderPlanner::generate_ass_subtitles(&scenes, project.ai_label, editing_preset);
         let ass_rel = format!("projects/{project_id}/subtitles/final.ass");
         self.storage
             .write_bytes(&ass_rel, ass_content.as_bytes())
@@ -227,15 +241,14 @@ impl JobHandler for RenderJobHandler {
             &assets,
             self.is_preview,
             use_nvenc,
+            editing_preset,
             Some(ass_rel),
             out_rel.clone(),
         )?;
 
-        if let Some(ref raw_payload) = ctx.job.payload {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_payload) {
-                if let Some(vol) = val.get("music_volume").and_then(|v| v.as_f64()) {
-                    plan.music_volume = (vol as f32).clamp(0.0, 1.0);
-                }
+        if let Some(ref val) = payload_json {
+            if let Some(vol) = val.get("music_volume").and_then(|v| v.as_f64()) {
+                plan.music_volume = (vol as f32).clamp(0.0, 1.0);
             }
         }
 

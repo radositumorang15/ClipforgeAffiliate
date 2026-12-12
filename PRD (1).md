@@ -138,6 +138,16 @@ Pengaturan: durasi target (15/30/45 dtk), jumlah scene (otomatis 4–8 dtk per s
 - Duplikasi proyek ke produk lain dengan karakter dan template sama.
 - Antrean beberapa proyek, dengan fase manual ditandai "menunggu kamu".
 
+### 6.12 Aturan Editing, Pacing & Audio Mastering (P0)
+Untuk mencegah hasil render terasa kaku/monoton (seperti sambungan klip 6 dtk seragam):
+- **Satu Voiceover Kontinu + Trim Jeda**: Suara bawaan klip dimatikan (`-an`). Voiceover utuh dipangkas jeda diam `> 0,35 dtk` (`silenceremove`) agar tidak ada dead air ~1 detik antar kalimat dan durasi audio-video selalu sinkron (`-shortest`).
+- **Multi-Shot & Punch-In (`shots`)**: `RenderPlanner` mendukung pemecahan scene panjang menjadi 2 shot (Shot A normal `1.0x`, Shot B punch-in crop `1.06 → 1.15`), serta memangkas `0,25–0,35 dtk` awal klip AI yang biasanya diam.
+- **J-Cut / L-Cut**: Narasi kalimat berikutnya mendahului pergantian visual sebesar `0,20–0,25 dtk`.
+- **Subtitle Karaoke & Overlay Beranimasi**: Subtitle 3–5 kata per baris dengan sorot karaoke per kata (`{\k...}` ASS). Label overlay oranye muncul `1,6–2,4 dtk` dengan animasi pop-in & fade-out, lalu menghilang.
+- **Audio Mastering**: Musik latar sekitar `-20 dB` dengan **sidechain ducking** otomatis saat narasi berbicara (`sidechaincompress=threshold=0.05:ratio=8:attack=20:release=300`) plus **room tone** tipis (`pink noise`) agar jeda tidak terdengar mati.
+- **Preset Gaya Editing**: `Cepat` (2,5–3 dtk/shot, punch-in 1.15), `Showcase` (3–4 dtk/shot, punch-in 1.14), `Santai` (4–5 dtk/shot, punch-in 1.10).
+- **Kontinuitas Unboxing**: Scene pembukaan paket dapat meng-override outfit ke pakaian polos dari lemari, lalu scene berikutnya memakai outfit `from_product`.
+
 ## 7. Arsitektur
 
 ### 7.1 Gambaran Sistem
