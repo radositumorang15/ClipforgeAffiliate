@@ -227,9 +227,9 @@ impl JobHandler for TtsJobHandler {
                 .ok()
                 .and_then(|m| m.duration_sec)
                 .unwrap_or(scene.duration_sec)
-                .clamp(2.0, 12.0);
+                .max(0.5);
 
-            scene.duration_sec = (exact_dur * 100.0).round() / 100.0;
+            scene.duration_sec = (exact_dur * 1000.0).round() / 1000.0;
             self.scenes.save(scene).await?;
 
             timings.push(SceneAudioTiming {
@@ -355,8 +355,46 @@ impl JobHandler for RenderJobHandler {
             .project_id
             .ok_or_else(|| DomainError::validation("Job render memerlukan project_id"))?;
         let mut project = self.projects.get(project_id).await?;
-        let scenes = self.scenes.list_by_project(project_id).await?;
+        let mut scenes = self.scenes.list_by_project(project_id).await?;
         let assets = self.assets.list_by_project(project_id).await?;
+
+        // Ensure scenes + subtitles NEVER drift from the active voiceover duration!
+        // If using a legacy single-file voiceover (e.g. voiceover.mp3) or custom recording whose
+        // actual duration differs from sum(scenes.duration_sec), redistribute scene durations
+        // proportionally by narration character weight so video + subtitle lock to the voiceover.
+        let latest_vo = assets
+            .iter()
+            .filter(|a| a.kind == AssetKind::Voiceover)
+            .max_by_key(|a| a.created_at);
+
+        if let Some(vo_asset) = latest_vo {
+            if !vo_asset.path.ends_with("voiceover_synced.wav") {
+                if let Ok(vo_abs) = self.storage.resolve_safe(&vo_asset.path) {
+                    if let Ok(meta) = self.media.probe(&vo_abs).await {
+                        if let Some(vo_dur) = meta.duration_sec.filter(|&d| d > 1.0) {
+                            let scenes_total: f64 = scenes.iter().map(|s| s.duration_sec).sum();
+                            if (vo_dur - scenes_total).abs() > 0.4 && !scenes.is_empty() {
+                                let weights: Vec<f64> = scenes
+                                    .iter()
+                                    .map(|s| {
+                                        s.narration
+                                            .as_deref()
+                                            .map(|t| t.trim().chars().count().max(10) as f64)
+                                            .unwrap_or(20.0)
+                                    })
+                                    .collect();
+                                let total_weight: f64 = weights.iter().sum::<f64>().max(1.0);
+                                for (scene, w) in scenes.iter_mut().zip(weights.iter()) {
+                                    let scaled = vo_dur * (w / total_weight);
+                                    scene.duration_sec = (scaled * 1000.0).round() / 1000.0;
+                                    self.scenes.save(scene).await?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         let payload_json = ctx
             .job
@@ -404,13 +442,10 @@ impl JobHandler for RenderJobHandler {
             out_rel.clone(),
         )?;
 
-        // If voiceover was generated per-scene (voiceover_synced.wav + timings.json),
-        // silences are ALREADY trimmed per scene — do NOT run silenceremove again or subtitle timestamps will drift!
-        if let Some(ref vo) = plan.voiceover_path {
-            if vo.ends_with("voiceover_synced.wav") {
-                plan.trim_silences = false;
-            }
-        }
+        // Do NOT run global silenceremove during final render — it unpredictably shifts audio
+        // timestamps relative to ASS subtitles! (Per-scene TTS already trims silences before
+        // measuring exact durations; legacy/custom recordings stay locked to their probed length.)
+        plan.trim_silences = false;
 
         if let Some(ref val) = payload_json {
             if let Some(vol) = val.get("music_volume").and_then(|v| v.as_f64()) {

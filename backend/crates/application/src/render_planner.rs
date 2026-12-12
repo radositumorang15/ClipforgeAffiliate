@@ -37,10 +37,10 @@ impl RenderPlanner {
             let target_dur = scene.duration_sec.max(2.0);
 
             // Split scenes longer than max_shot into 2 dynamic shots (wide + punch-in close-up)
-            // so composition never looks monotonous!
-            if target_dur > max_shot {
-                let first_dur = (target_dur * 0.52).clamp(2.0, max_shot);
-                let second_dur = (target_dur - first_dur).max(1.8);
+            // so composition never looks monotonous, while keeping exact sum == target_dur!
+            if target_dur > max_shot && target_dur >= 3.8 {
+                let first_dur = (target_dur * 0.52).min(max_shot);
+                let second_dur = target_dur - first_dur;
                 let trim_in_a = if is_image_fallback {
                     0.0
                 } else {
