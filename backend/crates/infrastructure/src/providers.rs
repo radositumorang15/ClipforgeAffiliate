@@ -68,7 +68,8 @@ impl ScriptProvider for GeminiTextClient {
         let api_key = self
             .secrets
             .get_secret("gemini_api_key")?
-            .filter(|k| !k.trim().is_empty())
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
             .ok_or_else(|| {
                 DomainError::DependencyUnavailable(
                     "API key Gemini belum diatur. Gunakan mode Manual atau isi API key di Pengaturan."
@@ -76,40 +77,74 @@ impl ScriptProvider for GeminiTextClient {
                 )
             })?;
 
-        let model = self
+        let configured_model = self
             .settings
             .get("gemini_model")
             .await?
+            .map(|m| m.trim().trim_start_matches("models/").to_string())
+            .filter(|m| !m.is_empty())
             .unwrap_or_else(|| "gemini-2.5-flash".to_string());
 
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        );
+        let is_vertex_express = api_key.starts_with("AQ.");
+        let candidate_models: Vec<String> = if configured_model == "gemini-2.5-flash" {
+            vec![configured_model.clone(), "gemini-2.0-flash".to_string()]
+        } else {
+            vec![configured_model.clone(), "gemini-2.5-flash".to_string()]
+        };
 
         let body = json!({
-            "contents": [{ "parts": [{ "text": req.prompt }] }],
+            "contents": [{ "role": "user", "parts": [{ "text": req.prompt }] }],
             "generationConfig": { "responseMimeType": "application/json" }
         });
 
-        let resp = self
-            .http
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| DomainError::DependencyUnavailable(format!("Gagal menghubungi Gemini: {e}")))?;
+        let mut last_err = String::new();
+        let mut ok_payload: Option<Value> = None;
 
-        if !resp.status().is_success() {
-            return Err(DomainError::DependencyUnavailable(format!(
-                "Gemini API mengembalikan status {}",
-                resp.status()
-            )));
+        for model in &candidate_models {
+            let url = if is_vertex_express {
+                format!(
+                    "https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent?key={api_key}"
+                )
+            } else {
+                format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                )
+            };
+
+            let resp = self
+                .http
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| {
+                    DomainError::DependencyUnavailable(format!("Gagal menghubungi Gemini: {e}"))
+                })?;
+
+            let status = resp.status();
+            if status.is_success() {
+                let payload: Value = resp
+                    .json()
+                    .await
+                    .map_err(|e| DomainError::Internal(format!("Respons Gemini tidak valid: {e}")))?;
+                ok_payload = Some(payload);
+                break;
+            }
+
+            let err_body = resp.text().await.unwrap_or_default();
+            let err_msg = serde_json::from_str::<Value>(&err_body)
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(|s| s.to_string()))
+                .unwrap_or_else(|| err_body.chars().take(180).collect());
+            last_err = format!("Gemini API ({model}) status {status}: {err_msg}");
+
+            // Only retry fallback model on 404 Not Found
+            if status.as_u16() != 404 {
+                break;
+            }
         }
 
-        let payload: Value = resp
-            .json()
-            .await
-            .map_err(|e| DomainError::Internal(format!("Respons Gemini tidak valid: {e}")))?;
+        let payload = ok_payload.ok_or(DomainError::DependencyUnavailable(last_err))?;
 
         let text = payload["candidates"][0]["content"]["parts"][0]["text"]
             .as_str()
