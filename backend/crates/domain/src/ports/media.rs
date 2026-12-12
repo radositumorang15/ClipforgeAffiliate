@@ -97,6 +97,7 @@ pub struct RenderPlan {
     pub trim_silences: bool,
     pub duck_music: bool,
     pub add_room_tone: bool,
+    pub keep_clip_audio: bool,
     pub segments: Vec<RenderSegment>,
     pub voiceover_path: Option<String>,
     pub music_path: Option<String>,

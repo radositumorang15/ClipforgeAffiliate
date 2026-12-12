@@ -204,21 +204,31 @@ impl JobHandler for TtsJobHandler {
                     scene_words = res.words;
 
                     let af = format!(
-                        "aresample=44100,aformat=channel_layouts=stereo,apad,atrim=0:{:.6}",
+                        "aresample=44100,aformat=channel_layouts=stereo,apad=whole_dur={:.6}",
                         aligned_dur
                     );
-                    let st = tokio::process::Command::new("ffmpeg")
-                        .args(["-y", "-i"])
-                        .arg(&raw_abs)
-                        .args(["-af", &af, "-c:a", "pcm_s16le"])
-                        .arg(&seg_wav)
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .kill_on_drop(true)
-                        .status()
-                        .await;
+                    let st = tokio::time::timeout(
+                        std::time::Duration::from_secs(20),
+                        tokio::process::Command::new("ffmpeg")
+                            .args(["-y", "-i"])
+                            .arg(&raw_abs)
+                            .args([
+                                "-af",
+                                &af,
+                                "-t",
+                                &format!("{:.6}", aligned_dur),
+                                "-c:a",
+                                "pcm_s16le",
+                            ])
+                            .arg(&seg_wav)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .kill_on_drop(true)
+                            .status(),
+                    )
+                    .await;
                     let _ = self.storage.remove_file(&res.relative_path).await;
-                    if !matches!(st, Ok(s) if s.success()) || !seg_wav.exists() {
+                    if !matches!(st, Ok(Ok(s)) if s.success()) || !seg_wav.exists() {
                         return Err(DomainError::Internal(format!(
                             "Gagal memproses audio TTS scene {}",
                             scene.idx
@@ -258,17 +268,27 @@ impl JobHandler for TtsJobHandler {
                         .unwrap_or(scene.duration_sec)
                         .max(0.5);
                     aligned_dur = (probed * 30.0).ceil() / 30.0;
-                    let af = format!("apad,atrim=0:{:.6}", aligned_dur);
-                    let _ = tokio::process::Command::new("ffmpeg")
-                        .args(["-y", "-i"])
-                        .arg(&pre_wav)
-                        .args(["-af", &af, "-c:a", "pcm_s16le"])
-                        .arg(&seg_wav)
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .kill_on_drop(true)
-                        .status()
-                        .await;
+                    let af = format!("apad=whole_dur={:.6}", aligned_dur);
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(20),
+                        tokio::process::Command::new("ffmpeg")
+                            .args(["-y", "-i"])
+                            .arg(&pre_wav)
+                            .args([
+                                "-af",
+                                &af,
+                                "-t",
+                                &format!("{:.6}", aligned_dur),
+                                "-c:a",
+                                "pcm_s16le",
+                            ])
+                            .arg(&seg_wav)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .kill_on_drop(true)
+                            .status(),
+                    )
+                    .await;
                 }
             }
 
@@ -513,6 +533,15 @@ impl JobHandler for RenderJobHandler {
         if let Some(ref val) = payload_json {
             if let Some(vol) = val.get("music_volume").and_then(|v| v.as_f64()) {
                 plan.music_volume = (vol as f32).clamp(0.0, 1.0);
+            }
+            if val
+                .get("keep_clip_audio")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                plan.keep_clip_audio = true;
+                // Use original clip audio instead of TTS voiceover
+                plan.voiceover_path = None;
             }
         }
 

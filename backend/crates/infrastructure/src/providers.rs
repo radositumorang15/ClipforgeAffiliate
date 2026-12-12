@@ -83,10 +83,17 @@ impl ScriptProvider for GeminiTextClient {
             .await?
             .map(|m| m.trim().trim_start_matches("models/").to_string())
             .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| "gemini-2.5-flash".to_string());
+            .unwrap_or_else(|| "gemini-3.8-flash".to_string());
 
+        // Match Clipforge config/models.toml free-tier chain
         let mut candidate_models: Vec<String> = vec![configured_model.clone()];
-        for fallback in ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"] {
+        for fallback in [
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash",
+        ] {
             if !candidate_models.iter().any(|m| m == fallback) {
                 candidate_models.push(fallback.to_string());
             }
@@ -217,6 +224,75 @@ impl ScriptProvider for GeminiTextClient {
             .map_err(|e| DomainError::validation(format!("JSON script dari Gemini tidak valid: {e}")))?;
 
         Ok(parsed)
+    }
+}
+
+/// Tests the currently configured Gemini API key & model against Google AI Studio.
+pub async fn test_gemini_connection(
+    secrets: &dyn SecretStore,
+    settings: &dyn SettingsRepository,
+) -> Value {
+    let api_key = match secrets.get_secret("gemini_api_key") {
+        Ok(Some(k)) if !k.trim().is_empty() => k.trim().to_string(),
+        _ => {
+            return json!({
+                "status": "error",
+                "error": "API key Gemini belum diatur. Simpan API key terlebih dahulu."
+            });
+        }
+    };
+
+    let configured_model = settings
+        .get("gemini_model")
+        .await
+        .ok()
+        .flatten()
+        .map(|m| m.trim().trim_start_matches("models/").to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "gemini-3.8-flash".to_string());
+
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{configured_model}:generateContent"
+    );
+    let body = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "Balas singkat: OK" }] }],
+        "generationConfig": { "maxOutputTokens": 16 }
+    });
+
+    match client
+        .post(&url)
+        .header("x-goog-api-key", &api_key)
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => json!({
+            "status": "connected",
+            "model": configured_model,
+            "message": format!("Koneksi berhasil! Model aktif: {configured_model}")
+        }),
+        Ok(resp) => {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            let msg = serde_json::from_str::<Value>(&err_body)
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(|s| s.to_string()))
+                .unwrap_or_else(|| err_body.chars().take(180).collect());
+            json!({
+                "status": "error",
+                "model": configured_model,
+                "error": format!("Status {status}: {msg}")
+            })
+        }
+        Err(e) => json!({
+            "status": "error",
+            "error": format!("Gagal menghubungi Gemini: {e}")
+        }),
     }
 }
 

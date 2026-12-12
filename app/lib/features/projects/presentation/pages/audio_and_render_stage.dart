@@ -51,6 +51,7 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
   bool _autoSyncedOnOpen = false;
   String? _loadedAssetId;
   String _ttsVoice = 'id-ID-GadisNeural';
+  bool _keepClipAudio = false;
 
   @override
   void initState() {
@@ -111,6 +112,7 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
         mode: 'preview',
         musicVolume: _musicVolume,
         editingPreset: _editingPreset,
+        keepClipAudio: _keepClipAudio,
       );
       ref.invalidate(jobsListProvider);
 
@@ -234,6 +236,7 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
         mode: mode,
         musicVolume: _musicVolume,
         editingPreset: _editingPreset,
+        keepClipAudio: _keepClipAudio,
       );
       ref.invalidate(jobsListProvider);
       if (mounted) {
@@ -958,6 +961,26 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
               ),
               const Divider(height: 20),
             ],
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('Pakai Suara Asli Video (Klip)', style: AppTypography.body),
+              subtitle: Text(
+                'Pertahankan suara bawaan klip video (Veo / rekaman HP) tanpa TTS',
+                style: AppTypography.caption,
+              ),
+              value: _keepClipAudio,
+              activeThumbColor: AppColors.solarOrange,
+              onChanged: (v) {
+                setState(() => _keepClipAudio = v);
+                _autoSyncPreview(
+                  label: v
+                      ? 'Merender dengan suara asli video klip...'
+                      : 'Kembali ke suara voiceover TTS...',
+                  autoPlay: true,
+                );
+              },
+            ),
+            const Divider(height: 16),
             Text('Suara Voiceover AI (Indonesia)', style: AppTypography.label),
             const SizedBox(height: 8),
             DropdownButtonFormField<String>(

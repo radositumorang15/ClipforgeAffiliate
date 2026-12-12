@@ -143,6 +143,7 @@ impl RenderPlanner {
             trim_silences: true,
             duck_music: true,
             add_room_tone: true,
+            keep_clip_audio: false,
             segments,
             voiceover_path,
             music_path,

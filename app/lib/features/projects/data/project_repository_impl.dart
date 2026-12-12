@@ -291,11 +291,13 @@ class ProjectRepositoryImpl {
     String mode = 'preview',
     double? musicVolume,
     String? editingPreset,
+    bool? keepClipAudio,
   }) async {
     final data = await _api.post('/projects/$projectId/render', data: {
       'mode': mode,
       'music_volume': ?musicVolume,
       'editing_preset': ?editingPreset,
+      'keep_clip_audio': ?keepClipAudio,
     }) as Map<String, dynamic>;
     return _jobFromMap(data);
   }
@@ -341,6 +343,11 @@ class ProjectRepositoryImpl {
 
   Future<Map<String, dynamic>> putSettings(Map<String, String> values) async {
     final data = await _api.put('/settings', data: values) as Map<String, dynamic>;
+    return data;
+  }
+
+  Future<Map<String, dynamic>> testGeminiConnection() async {
+    final data = await _api.post('/settings/test-gemini') as Map<String, dynamic>;
     return data;
   }
 }

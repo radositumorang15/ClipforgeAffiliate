@@ -23,8 +23,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   final _watchFolderCtrl = TextEditingController();
   final _ffmpegPathCtrl = TextEditingController();
   final _geminiKeyCtrl = TextEditingController();
-  final _geminiModelCtrl = TextEditingController(text: 'gemini-2.5-flash');
+  final _geminiModelCtrl = TextEditingController(text: 'gemini-3.8-flash');
   bool _saving = false;
+  bool _obscureKey = true;
+  bool _testingKey = false;
+  bool? _testSuccess;
+  String? _testMessage;
   bool _initialized = false;
 
   static const _sections = [
@@ -79,6 +83,49 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       }
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _testGeminiConnection() async {
+    setState(() {
+      _testingKey = true;
+      _testSuccess = null;
+      _testMessage = null;
+    });
+    try {
+      final repo = await ref.read(projectRepositoryProvider.future);
+      // Save model first if changed
+      if (_geminiKeyCtrl.text.trim().isNotEmpty) {
+        await _save({
+          'gemini_api_key': _geminiKeyCtrl.text.trim(),
+          'gemini_model': _geminiModelCtrl.text.trim(),
+        });
+      } else if (_geminiModelCtrl.text.trim().isNotEmpty) {
+        await repo.putSettings({'gemini_model': _geminiModelCtrl.text.trim()});
+      }
+      final res = await repo.testGeminiConnection();
+      if (mounted) {
+        setState(() {
+          _testingKey = false;
+          if (res['status'] == 'connected') {
+            _testSuccess = true;
+            _testMessage =
+                res['message'] as String? ?? 'Koneksi berhasil ke Gemini API!';
+          } else {
+            _testSuccess = false;
+            _testMessage =
+                res['error'] as String? ?? 'Koneksi gagal. Periksa API key atau model.';
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _testingKey = false;
+          _testSuccess = false;
+          _testMessage = '$e';
+        });
+      }
     }
   }
 
@@ -331,52 +378,126 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             const SizedBox(height: 16),
             TextField(
               controller: _geminiKeyCtrl,
-              obscureText: true,
+              obscureText: _obscureKey,
               decoration: InputDecoration(
                 labelText: keySet
                     ? 'Ganti Gemini API Key (opsional)'
-                    : 'Masukkan Gemini API Key',
+                    : 'Google Gemini API Key (Aman di OS Keyring)',
                 hintText: keySet
                     ? 'Kosongkan jika tetap memakai key tersimpan'
-                    : 'AIza...',
+                    : 'Masukkan kunci Gemini API Anda...',
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _obscureKey ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                    size: 18,
+                  ),
+                  onPressed: () => setState(() => _obscureKey = !_obscureKey),
+                ),
               ),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _geminiModelCtrl,
-              decoration: const InputDecoration(labelText: 'Model Gemini'),
+              decoration: const InputDecoration(
+                labelText: 'Model Gemini (Default Free Tier: gemini-3.8-flash)',
+              ),
             ),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children:
-                  ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']
-                      .map(
-                        (m) => ActionChip(
-                          label: Text(
-                            m,
-                            style: AppTypography.caption.copyWith(
-                              color: AppColors.pureWhite,
-                            ),
-                          ),
-                          backgroundColor: AppColors.obsidian,
-                          side: const BorderSide(color: AppColors.strokeSubtle),
-                          onPressed: () =>
-                              setState(() => _geminiModelCtrl.text = m),
+              children: [
+                'gemini-3.8-flash',
+                'gemini-3.6-flash',
+                'gemini-3.5-flash-lite',
+                'gemini-3.1-flash-lite',
+              ]
+                  .map(
+                    (m) => ActionChip(
+                      label: Text(
+                        m,
+                        style: AppTypography.caption.copyWith(
+                          color: _geminiModelCtrl.text == m
+                              ? AppColors.obsidian
+                              : AppColors.pureWhite,
+                          fontWeight: _geminiModelCtrl.text == m
+                              ? FontWeight.w700
+                              : FontWeight.w500,
                         ),
-                      )
-                      .toList(),
+                      ),
+                      backgroundColor: _geminiModelCtrl.text == m
+                          ? AppColors.pureWhite
+                          : AppColors.obsidian,
+                      side: const BorderSide(color: AppColors.strokeSubtle),
+                      onPressed: () =>
+                          setState(() => _geminiModelCtrl.text = m),
+                    ),
+                  )
+                  .toList(),
             ),
+            if (_testMessage != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: (_testSuccess == true
+                          ? AppColors.signalGreen
+                          : AppColors.dangerRed)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(AppDimens.radiusControl),
+                  border: Border.all(
+                    color: _testSuccess == true
+                        ? AppColors.signalGreen
+                        : AppColors.dangerRed,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      _testSuccess == true
+                          ? Icons.check_circle_rounded
+                          : Icons.error_outline_rounded,
+                      color: _testSuccess == true
+                          ? AppColors.signalGreen
+                          : AppColors.dangerRed,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _testMessage!,
+                        style: AppTypography.caption.copyWith(
+                          color: AppColors.pureWhite,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 18),
-            PrimaryButton(
-              label: 'Simpan Provider',
-              loading: _saving,
-              onPressed: () => _save({
-                if (_geminiKeyCtrl.text.trim().isNotEmpty)
-                  'gemini_api_key': _geminiKeyCtrl.text.trim(),
-                'gemini_model': _geminiModelCtrl.text.trim(),
-              }),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                PrimaryButton(
+                  label: 'Simpan Provider',
+                  loading: _saving,
+                  onPressed: () => _save({
+                    if (_geminiKeyCtrl.text.trim().isNotEmpty)
+                      'gemini_api_key': _geminiKeyCtrl.text.trim(),
+                    'gemini_model': _geminiModelCtrl.text.trim(),
+                  }),
+                ),
+                SecondaryButton(
+                  label: _testingKey ? 'Menguji...' : 'Uji Koneksi',
+                  icon: Icons.play_circle_outline_rounded,
+                  accentColor: AppColors.electricBlue,
+                  onPressed: (_testingKey || (!keySet && _geminiKeyCtrl.text.trim().isEmpty))
+                      ? null
+                      : _testGeminiConnection,
+                ),
+              ],
             ),
           ],
         ),

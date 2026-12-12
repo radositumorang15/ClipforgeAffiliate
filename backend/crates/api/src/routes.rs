@@ -83,6 +83,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/jobs/{id}/cancel", post(cancel_job))
         // Settings & Files
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/settings/test-gemini", post(test_gemini_connection))
         .route("/files/{*path}", get(serve_file));
 
     Router::new()
@@ -981,6 +982,7 @@ struct RenderRequestBody {
     mode: String, // "preview" | "final"
     music_volume: Option<f32>,
     editing_preset: Option<String>, // "cepat" | "showcase" | "santai"
+    keep_clip_audio: Option<bool>,
 }
 fn default_preview() -> String {
     "preview".into()
@@ -1001,6 +1003,7 @@ async fn render_project(
     let payload = json!({
         "music_volume": body.music_volume.unwrap_or(0.14).clamp(0.0, 1.0),
         "editing_preset": body.editing_preset.unwrap_or_else(|| "showcase".into()),
+        "keep_clip_audio": body.keep_clip_audio.unwrap_or(false),
     })
     .to_string();
     let job = s
@@ -1089,6 +1092,10 @@ async fn put_settings(
     }
 
     get_settings(State(s)).await
+}
+
+async fn test_gemini_connection(State(s): State<AppState>) -> Json<Value> {
+    Json(infrastructure::providers::test_gemini_connection(s.secrets.as_ref(), s.settings.as_ref()).await)
 }
 
 // ---------- Safe File Serving with HTTP Range (PRD 7.7) ----------

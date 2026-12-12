@@ -35,6 +35,28 @@ impl FfmpegMediaProcessor {
         *self.ffmpeg_bin.write().await = path;
         *self.ffprobe_bin.write().await = probe;
     }
+
+    async fn probe_has_audio(&self, path: &Path) -> bool {
+        let ffprobe = self.ffprobe_bin.read().await.clone();
+        let out = Command::new(&ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=codec_type",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await;
+        matches!(out, Ok(o) if o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+    }
 }
 
 #[derive(Deserialize)]
@@ -175,11 +197,47 @@ impl MediaProcessor for FfmpegMediaProcessor {
                     h = plan.height,
                     fps = plan.fps
                 );
-                cmd.args(["-loop", "1", "-i"])
-                    .arg(&input_abs)
-                    .args(["-t", &format!("{:.3}", seg.duration_sec)])
-                    .args(["-vf", &vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22"])
-                    .arg(&seg_out);
+                if plan.keep_clip_audio {
+                    cmd.args(["-loop", "1", "-i"])
+                        .arg(&input_abs)
+                        .args([
+                            "-f",
+                            "lavfi",
+                            "-t",
+                            &format!("{:.6}", seg.duration_sec),
+                            "-i",
+                            "anullsrc=r=44100:cl=stereo",
+                            "-t",
+                            &format!("{:.6}", seg.duration_sec),
+                            "-vf",
+                            &vf,
+                            "-map",
+                            "0:v",
+                            "-map",
+                            "1:a",
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "veryfast",
+                            "-crf",
+                            "22",
+                            "-c:a",
+                            "aac",
+                            "-ar",
+                            "44100",
+                            "-ac",
+                            "2",
+                            "-b:a",
+                            "128k",
+                        ])
+                        .arg(&seg_out);
+                } else {
+                    cmd.args(["-loop", "1", "-i"])
+                        .arg(&input_abs)
+                        .args(["-t", &format!("{:.3}", seg.duration_sec)])
+                        .args(["-vf", &vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22"])
+                        .arg(&seg_out);
+                }
             } else {
                 // Trim dead start frames (0.25-0.35s) and apply crisp punch-in crop on Shot B
                 if seg.trim_in_sec > 0.01 {
@@ -200,11 +258,64 @@ impl MediaProcessor for FfmpegMediaProcessor {
                     fps = plan.fps,
                     dur = seg.duration_sec,
                 );
-                cmd.arg("-i")
-                    .arg(&input_abs)
-                    .args(["-t", &format!("{:.6}", seg.duration_sec)])
-                    .args(["-vf", &vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22"])
-                    .arg(&seg_out);
+                if plan.keep_clip_audio {
+                    let clip_has_audio = self.probe_has_audio(&input_abs).await;
+                    if clip_has_audio {
+                        let af = format!(
+                            "aresample=44100,aformat=channel_layouts=stereo,apad=whole_dur={:.6}",
+                            seg.duration_sec
+                        );
+                        cmd.arg("-i")
+                            .arg(&input_abs)
+                            .args(["-t", &format!("{:.6}", seg.duration_sec)])
+                            .args([
+                                "-vf", &vf, "-af", &af, "-c:v", "libx264", "-preset", "veryfast",
+                                "-crf", "22", "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a",
+                                "128k",
+                            ])
+                            .arg(&seg_out);
+                    } else {
+                        cmd.arg("-i")
+                            .arg(&input_abs)
+                            .args([
+                                "-f",
+                                "lavfi",
+                                "-t",
+                                &format!("{:.6}", seg.duration_sec),
+                                "-i",
+                                "anullsrc=r=44100:cl=stereo",
+                                "-t",
+                                &format!("{:.6}", seg.duration_sec),
+                                "-vf",
+                                &vf,
+                                "-map",
+                                "0:v",
+                                "-map",
+                                "1:a",
+                                "-c:v",
+                                "libx264",
+                                "-preset",
+                                "veryfast",
+                                "-crf",
+                                "22",
+                                "-c:a",
+                                "aac",
+                                "-ar",
+                                "44100",
+                                "-ac",
+                                "2",
+                                "-b:a",
+                                "128k",
+                            ])
+                            .arg(&seg_out);
+                    }
+                } else {
+                    cmd.arg("-i")
+                        .arg(&input_abs)
+                        .args(["-t", &format!("{:.6}", seg.duration_sec)])
+                        .args(["-vf", &vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22"])
+                        .arg(&seg_out);
+                }
             }
 
             let status = cmd
@@ -338,6 +449,49 @@ impl MediaProcessor for FfmpegMediaProcessor {
                 "0:v",
                 "-map",
                 "[aout]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-shortest",
+            ]);
+        } else if plan.keep_clip_audio && has_music {
+            // Mix original clip audio (0:a) with ducked background music (1:a)
+            let fc = if plan.duck_music {
+                format!(
+                    "[0:a]aresample=44100,aformat=channel_layouts=stereo,asplit=2[vo_main][vo_sc];\
+                     [1:a]aresample=44100,aformat=channel_layouts=stereo,volume={vol:.2}[mus];\
+                     [mus][vo_sc]sidechaincompress=threshold=0.05:ratio=6:attack=20:release=300[ducked];\
+                     [vo_main][ducked]amix=inputs=2:duration=first[aout]",
+                    vol = plan.music_volume
+                )
+            } else {
+                format!(
+                    "[0:a]aresample=44100,aformat=channel_layouts=stereo[vo_main];\
+                     [1:a]aresample=44100,aformat=channel_layouts=stereo,volume={vol:.2}[mus];\
+                     [vo_main][mus]amix=inputs=2:duration=first[aout]",
+                    vol = plan.music_volume
+                )
+            };
+            final_cmd.args([
+                "-filter_complex",
+                &fc,
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-shortest",
+            ]);
+        } else if plan.keep_clip_audio {
+            final_cmd.args([
+                "-map",
+                "0:v",
+                "-map",
+                "0:a",
                 "-c:a",
                 "aac",
                 "-b:a",
