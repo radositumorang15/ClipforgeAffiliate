@@ -85,35 +85,32 @@ impl ScriptProvider for GeminiTextClient {
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| "gemini-2.5-flash".to_string());
 
-        let is_vertex_express = api_key.starts_with("AQ.");
-        let candidate_models: Vec<String> = if configured_model == "gemini-2.5-flash" {
-            vec![configured_model.clone(), "gemini-2.0-flash".to_string()]
-        } else {
-            vec![configured_model.clone(), "gemini-2.5-flash".to_string()]
-        };
+        let mut candidate_models: Vec<String> = vec![configured_model.clone()];
+        for fallback in ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"] {
+            if !candidate_models.iter().any(|m| m == fallback) {
+                candidate_models.push(fallback.to_string());
+            }
+        }
 
         let body = json!({
             "contents": [{ "role": "user", "parts": [{ "text": req.prompt }] }],
             "generationConfig": { "responseMimeType": "application/json" }
         });
 
+        // 1. Always try Google AI Studio (generativelanguage.googleapis.com) FIRST using x-goog-api-key header
+        //    (works for BOTH AIza... and new AQ.... Google AI Studio free-tier keys!).
         let mut last_err = String::new();
         let mut ok_payload: Option<Value> = None;
+        let mut saw_404 = false;
 
         for model in &candidate_models {
-            let url = if is_vertex_express {
-                format!(
-                    "https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent?key={api_key}"
-                )
-            } else {
-                format!(
-                    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-                )
-            };
-
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            );
             let resp = self
                 .http
                 .post(&url)
+                .header("x-goog-api-key", &api_key)
                 .json(&body)
                 .send()
                 .await
@@ -138,9 +135,75 @@ impl ScriptProvider for GeminiTextClient {
                 .unwrap_or_else(|| err_body.chars().take(180).collect());
             last_err = format!("Gemini API ({model}) status {status}: {err_msg}");
 
-            // Only retry fallback model on 404 Not Found
-            if status.as_u16() != 404 {
+            if status.as_u16() == 404 {
+                saw_404 = true;
+            } else {
                 break;
+            }
+        }
+
+        // 2. If all default model names returned 404 on AI Studio, query /v1beta/models to auto-discover
+        //    an active flash model for this key!
+        if ok_payload.is_none() && saw_404 {
+            if let Ok(list_resp) = self
+                .http
+                .get("https://generativelanguage.googleapis.com/v1beta/models")
+                .header("x-goog-api-key", &api_key)
+                .send()
+                .await
+            {
+                if list_resp.status().is_success() {
+                    if let Ok(list_json) = list_resp.json::<Value>().await {
+                        if let Some(arr) = list_json["models"].as_array() {
+                            let discovered = arr.iter().find_map(|m| {
+                                let name = m["name"].as_str()?;
+                                let methods = m["supportedGenerationMethods"].as_array()?;
+                                let can_gen = methods
+                                    .iter()
+                                    .any(|x| x.as_str() == Some("generateContent"));
+                                if can_gen && name.contains("gemini") && name.contains("flash") {
+                                    Some(name.trim_start_matches("models/").to_string())
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(model) = discovered {
+                                let url = format!(
+                                    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                                );
+                                if let Ok(resp) = self
+                                    .http
+                                    .post(&url)
+                                    .header("x-goog-api-key", &api_key)
+                                    .json(&body)
+                                    .send()
+                                    .await
+                                {
+                                    if resp.status().is_success() {
+                                        if let Ok(payload) = resp.json::<Value>().await {
+                                            let _ = self.settings.set("gemini_model", &model).await;
+                                            ok_payload = Some(payload);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Last fallback: Vertex AI Express Mode (only if key starts with AQ. and AI Studio failed)
+        if ok_payload.is_none() && api_key.starts_with("AQ.") {
+            let url = format!(
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/{configured_model}:generateContent?key={api_key}"
+            );
+            if let Ok(resp) = self.http.post(&url).json(&body).send().await {
+                if resp.status().is_success() {
+                    if let Ok(payload) = resp.json::<Value>().await {
+                        ok_payload = Some(payload);
+                    }
+                }
             }
         }
 
