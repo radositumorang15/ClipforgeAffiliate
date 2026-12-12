@@ -75,6 +75,8 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
     super.dispose();
   }
 
+  bool _playAfterReload = false;
+
   void _syncVideoSource(List<AssetEntity> assets, BackendConnection? conn) {
     if (conn == null) return;
     final renders = assets.where((a) => a.kind == 'render').toList();
@@ -82,13 +84,18 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
     final latest = renders.first;
     if (_loadedAssetId == latest.id) return;
     _loadedAssetId = latest.id;
+    final shouldPlay = _playAfterReload;
+    _playAfterReload = false;
     final url = '${conn.fileUrl(latest.path)}?v=${latest.id}';
-    _player.open(Media(url, httpHeaders: conn.authHeaders), play: false);
+    _player.open(Media(url, httpHeaders: conn.authHeaders), play: shouldPlay);
   }
 
   /// Automatically merges clips + voiceover + music into preview.mp4 and loads it
-  /// directly into the 9:16 preview canvas without requiring manual clicks.
-  Future<void> _autoSyncPreview({String label = 'Menyinkronkan video, TTS & musik...'}) async {
+  /// directly into the 9:16 preview frame without popping up an export dialog.
+  Future<void> _autoSyncPreview({
+    String label = 'Menyinkronkan video, TTS & musik...',
+    bool autoPlay = true,
+  }) async {
     if (_autoSyncing || _rendering || !mounted) return;
     setState(() {
       _autoSyncing = true;
@@ -106,25 +113,35 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
       ref.invalidate(jobsListProvider);
 
       for (var i = 0; i < 180; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 600));
+        await Future<void>.delayed(const Duration(milliseconds: 500));
         if (!mounted) return;
         final updated = await repo.getJob(job.id);
         setState(() => _autoSyncProgress = updated.progress);
         if (updated.status == 'done') {
-          _loadedAssetId = null; // force media_kit reload with newly synced audio+video
+          _playAfterReload = autoPlay;
+          _loadedAssetId = null; // force media_kit reload directly in the 9:16 frame
           ref.invalidate(projectAssetsProvider(widget.projectId));
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Preview tersinkron (Video + Voiceover + Musik) siap diputar!')),
+              const SnackBar(
+                content: Text('Preview siap & langsung diputar di bingkai 9:16!'),
+              ),
             );
           }
           break;
         } else if (updated.status == 'failed' || updated.status == 'cancelled') {
+          if (mounted && updated.error != null) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Gagal preview: ${updated.error}')),
+            );
+          }
           break;
         }
       }
-    } catch (_) {
-      // Silent fallback if scenes aren't ready yet
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -364,6 +381,124 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
     );
   }
 
+  void _openFullViewDialog(double totalSec) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.90),
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: AppColors.obsidian,
+        child: SafeArea(
+          child: StreamBuilder<Duration>(
+            stream: _player.stream.position,
+            initialData: _player.state.position,
+            builder: (ctx, posSnap) {
+              final curSec = (posSnap.data?.inMilliseconds ?? 0) / 1000.0;
+              return StreamBuilder<bool>(
+                stream: _player.stream.playing,
+                initialData: _player.state.playing,
+                builder: (ctx, playSnap) {
+                  final isPlaying = playSnap.data ?? false;
+                  return Stack(
+                    children: [
+                      Center(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 56, 24, 96),
+                          child: AspectRatio(
+                            aspectRatio: 9 / 16,
+                            child: GestureDetector(
+                              onTap: () => _player.playOrPause(),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                                child: Video(
+                                  controller: _videoCtrl,
+                                  fit: BoxFit.contain,
+                                  controls: NoVideoControls,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 16,
+                        left: 20,
+                        right: 20,
+                        child: Row(
+                          children: [
+                            const GlassPill(
+                              icon: Icons.fullscreen_rounded,
+                              label: 'Full View 9:16',
+                            ),
+                            const Spacer(),
+                            GlassCircleButton(
+                              icon: Icons.close_rounded,
+                              tooltip: 'Tutup Full View',
+                              onPressed: () => Navigator.of(ctx).pop(),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Positioned(
+                        left: 24,
+                        right: 24,
+                        bottom: 18,
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 520),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: AppColors.surfaceElevated.withValues(alpha: 0.92),
+                                borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                                border: Border.all(color: AppColors.glassBorder),
+                              ),
+                              child: Row(
+                                children: [
+                                  IconButton(
+                                    icon: Icon(
+                                      isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                                      size: 26,
+                                    ),
+                                    onPressed: () => _player.playOrPause(),
+                                  ),
+                                  Text(formatDuration(curSec), style: AppTypography.timecode),
+                                  Expanded(
+                                    child: Slider(
+                                      value: curSec.clamp(0.0, totalSec),
+                                      max: totalSec,
+                                      activeColor: AppColors.electricBlue,
+                                      onChanged: (v) => _player.seek(
+                                        Duration(milliseconds: (v * 1000).round()),
+                                      ),
+                                    ),
+                                  ),
+                                  Text(formatDuration(totalSec), style: AppTypography.caption),
+                                  const SizedBox(width: 8),
+                                  GlassPill(
+                                    label: '${_speed.toStringAsFixed(1)}x',
+                                    onTap: () {
+                                      final next = _speed >= 2.0 ? 1.0 : _speed + 0.5;
+                                      setState(() => _speed = next);
+                                      _player.setRate(next);
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPreviewCanvas(double totalSec, bool hasRender) {
     return Column(
       children: [
@@ -371,107 +506,111 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
           child: Center(
             child: AspectRatio(
               aspectRatio: 9 / 16,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                  color: AppColors.obsidian,
-                  border: Border.all(color: AppColors.strokeSubtle),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (hasRender && _loadedAssetId != null)
-                      Video(
-                        controller: _videoCtrl,
-                        fit: BoxFit.contain,
-                        controls: NoVideoControls,
-                      )
-                    else
-                      Container(
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [Color(0xFFCC7B49), Color(0xFF4B2818), AppColors.obsidian],
-                          ),
-                        ),
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.movie_filter_rounded,
-                                    size: 42, color: AppColors.pureWhite),
-                                const SizedBox(height: 8),
-                                Text('Preview 9:16', style: AppTypography.cardTitle),
-                                const SizedBox(height: 4),
-                                Text(
-                                  'Preview otomatis menyatu saat scene & audio siap',
-                                  style: AppTypography.caption,
-                                  textAlign: TextAlign.center,
-                                ),
-                              ],
+              child: GestureDetector(
+                onTap: hasRender && !_autoSyncing ? () => _player.playOrPause() : null,
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                    color: AppColors.obsidian,
+                    border: Border.all(color: AppColors.strokeSubtle),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (hasRender && _loadedAssetId != null)
+                        Video(
+                          controller: _videoCtrl,
+                          fit: BoxFit.contain,
+                          controls: NoVideoControls,
+                        )
+                      else
+                        Container(
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [Color(0xFFCC7B49), Color(0xFF4B2818), AppColors.obsidian],
                             ),
                           ),
-                        ),
-                      ),
-                    if (_autoSyncing)
-                      Container(
-                        color: AppColors.obsidian.withValues(alpha: 0.72),
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const SizedBox(
-                                  width: 26,
-                                  height: 26,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.5,
-                                    color: AppColors.electricBlue,
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.movie_filter_rounded,
+                                      size: 42, color: AppColors.pureWhite),
+                                  const SizedBox(height: 8),
+                                  Text('Preview 9:16', style: AppTypography.cardTitle),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Preview otomatis menyatu langsung di bingkai ini',
+                                    style: AppTypography.caption,
+                                    textAlign: TextAlign.center,
                                   ),
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  _autoSyncLabel ?? 'Menyinkronkan...',
-                                  style: AppTypography.caption.copyWith(color: AppColors.pureWhite),
-                                  textAlign: TextAlign.center,
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  '${(_autoSyncProgress * 100).round()}%',
-                                  style: AppTypography.timecode
-                                      .copyWith(color: AppColors.electricBlue),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    Positioned(
-                      top: 10,
-                      left: 10,
-                      child: GlassCircleButton(
-                        size: 32,
-                        icon: Icons.ios_share_rounded,
-                        tooltip: 'Export Final 1080p',
-                        onPressed: () => _triggerRender('final'),
-                      ),
-                    ),
-                    if (hasRender)
-                      const Positioned(
-                        top: 10,
-                        right: 10,
-                        child: GlassPill(
-                          icon: Icons.check_circle_rounded,
-                          label: '9:16',
-                          textColor: AppColors.signalGreen,
+                      if (_autoSyncing)
+                        Container(
+                          color: AppColors.obsidian.withValues(alpha: 0.72),
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const SizedBox(
+                                    width: 26,
+                                    height: 26,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      color: AppColors.electricBlue,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    _autoSyncLabel ?? 'Menyinkronkan...',
+                                    style: AppTypography.caption.copyWith(color: AppColors.pureWhite),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${(_autoSyncProgress * 100).round()}%',
+                                    style: AppTypography.timecode
+                                        .copyWith(color: AppColors.electricBlue),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                  ],
+                      if (hasRender && !_autoSyncing)
+                        Positioned(
+                          top: 10,
+                          left: 10,
+                          child: GlassCircleButton(
+                            size: 34,
+                            icon: Icons.fullscreen_rounded,
+                            tooltip: 'Full View 9:16',
+                            onPressed: () => _openFullViewDialog(totalSec),
+                          ),
+                        ),
+                      if (hasRender)
+                        const Positioned(
+                          top: 10,
+                          right: 10,
+                          child: GlassPill(
+                            icon: Icons.check_circle_rounded,
+                            label: '9:16',
+                            textColor: AppColors.signalGreen,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -504,6 +643,11 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
                   icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 24),
                   tooltip: _playing ? 'Jeda' : 'Putar',
                   onPressed: hasRender ? () => _player.playOrPause() : null,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.fullscreen_rounded, size: 22),
+                  tooltip: 'Full View 9:16',
+                  onPressed: hasRender ? () => _openFullViewDialog(totalSec) : null,
                 ),
               ],
             ),
@@ -920,9 +1064,14 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
           children: widget.isRenderMode
               ? [
                   SecondaryButton(
-                    label: 'Preview 540p',
+                    label: 'Refresh Preview',
                     icon: Icons.play_circle_outline_rounded,
-                    onPressed: _rendering ? null : () => _triggerRender('preview'),
+                    onPressed: _autoSyncing || _rendering
+                        ? null
+                        : () => _autoSyncPreview(
+                              label: 'Memperbarui preview di bingkai...',
+                              autoPlay: true,
+                            ),
                   ),
                   const SizedBox(width: 10),
                   PrimaryButton(
