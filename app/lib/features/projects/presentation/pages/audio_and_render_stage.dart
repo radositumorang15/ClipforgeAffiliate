@@ -76,17 +76,19 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
   }
 
   bool _playAfterReload = false;
+  int _reloadNonce = 0;
 
   void _syncVideoSource(List<AssetEntity> assets, BackendConnection? conn) {
     if (conn == null) return;
     final renders = assets.where((a) => a.kind == 'render').toList();
     if (renders.isEmpty) return;
     final latest = renders.first;
-    if (_loadedAssetId == latest.id) return;
-    _loadedAssetId = latest.id;
+    final cacheKey = '${latest.id}_$_reloadNonce';
+    if (_loadedAssetId == cacheKey) return;
+    _loadedAssetId = cacheKey;
     final shouldPlay = _playAfterReload;
     _playAfterReload = false;
-    final url = '${conn.fileUrl(latest.path)}?v=${latest.id}';
+    final url = '${conn.fileUrl(latest.path)}?v=${latest.id}&t=$_reloadNonce';
     _player.open(Media(url, httpHeaders: conn.authHeaders), play: shouldPlay);
   }
 
@@ -119,6 +121,7 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
         setState(() => _autoSyncProgress = updated.progress);
         if (updated.status == 'done') {
           _playAfterReload = autoPlay;
+          _reloadNonce++;
           _loadedAssetId = null; // force media_kit reload directly in the 9:16 frame
           ref.invalidate(projectAssetsProvider(widget.projectId));
           if (mounted) {
@@ -242,6 +245,8 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
               : 'Merender preview cepat 540x960 dengan FFmpeg...',
         );
         if (done?.status == 'done') {
+          _playAfterReload = true;
+          _reloadNonce++;
           _loadedAssetId = null;
           ref.invalidate(projectAssetsProvider(widget.projectId));
         }
@@ -1064,24 +1069,37 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
           children: widget.isRenderMode
               ? [
                   SecondaryButton(
-                    label: 'Refresh Preview',
-                    icon: Icons.play_circle_outline_rounded,
+                    label: 'Render Ulang',
+                    icon: Icons.refresh_rounded,
+                    accentColor: AppColors.solarOrange,
                     onPressed: _autoSyncing || _rendering
                         ? null
                         : () => _autoSyncPreview(
-                              label: 'Memperbarui preview di bingkai...',
+                              label: 'Merender ulang preview 9:16...',
                               autoPlay: true,
                             ),
                   ),
                   const SizedBox(width: 10),
                   PrimaryButton(
-                    label: 'Export 1080p',
-                    icon: Icons.download_rounded,
+                    label: 'Render 1080p',
+                    icon: Icons.movie_creation_rounded,
                     loading: _rendering,
                     onPressed: () => _triggerRender('final'),
                   ),
                 ]
               : [
+                  SecondaryButton(
+                    label: 'Render Ulang',
+                    icon: Icons.refresh_rounded,
+                    accentColor: AppColors.solarOrange,
+                    onPressed: _autoSyncing || _rendering
+                        ? null
+                        : () => _autoSyncPreview(
+                              label: 'Merender ulang preview 9:16...',
+                              autoPlay: true,
+                            ),
+                  ),
+                  const SizedBox(width: 10),
                   PrimaryButton(
                     label: 'Lanjut ke Render',
                     icon: Icons.arrow_forward_rounded,
