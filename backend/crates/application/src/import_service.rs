@@ -155,7 +155,7 @@ impl ImportService {
         &self,
         scene_id: SceneId,
         kind: AssetKind,
-        source_file: &PathBuf,
+        source_file: &Path,
         sha256: Option<String>,
         source: AssetSource,
     ) -> Result<Asset, DomainError> {

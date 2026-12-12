@@ -7,6 +7,7 @@ use std::collections::HashMap;
 pub struct RenderPlanner;
 
 impl RenderPlanner {
+    #[allow(clippy::too_many_arguments)]
     pub fn build_plan(
         project: &Project,
         scenes: &[Scene],
@@ -354,7 +355,7 @@ mod tests {
 
         let plan = RenderPlanner::build_plan(
             &project,
-            &[scene.clone()],
+            std::slice::from_ref(&scene),
             &[asset],
             true,
             false,

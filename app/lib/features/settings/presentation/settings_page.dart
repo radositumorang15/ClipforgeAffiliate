@@ -193,8 +193,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   SecondaryButton(
                     label: 'Pilih',
                     onPressed: () async {
-                      final dir = await FilePicker.getDirectoryPath();
-                      if (dir != null) setState(() => _watchFolderCtrl.text = dir);
+                      final uri = await FilePicker.pickDirectory();
+                      if (uri != null) {
+                        final path = uri.isScheme('file') ? uri.toFilePath() : uri.toString();
+                        setState(() => _watchFolderCtrl.text = path);
+                      }
                     },
                   ),
                 ],

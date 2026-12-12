@@ -583,8 +583,7 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
                   : ReorderableListView.builder(
                       buildDefaultDragHandles: false,
                       itemCount: scenes.length,
-                      onReorder: (oldIndex, newIndex) {
-                        if (newIndex > oldIndex) newIndex--;
+                      onReorderItem: (oldIndex, newIndex) {
                         final reordered = List<SceneEntity>.from(scenes);
                         final moved = reordered.removeAt(oldIndex);
                         reordered.insert(newIndex, moved);

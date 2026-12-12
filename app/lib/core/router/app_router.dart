@@ -58,7 +58,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     routes: [
       GoRoute(
         path: '/',
-        redirect: (_, __) => '/projects',
+        redirect: (_, _) => '/projects',
       ),
       GoRoute(
         path: '/setup',
@@ -188,7 +188,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             routes: [
               GoRoute(
                 path: '/settings',
-                redirect: (_, __) => '/settings/general',
+                redirect: (_, _) => '/settings/general',
               ),
               GoRoute(
                 path: '/settings/:section',

@@ -164,11 +164,11 @@ class ProjectRepositoryImpl {
     String? setting,
   }) async {
     final data = await _api.put('/projects/$id', data: {
-      if (title != null) 'title': title,
-      if (status != null) 'status': status,
-      if (aiLabel != null) 'ai_label': aiLabel,
-      if (isFavorite != null) 'is_favorite': isFavorite,
-      if (setting != null) 'setting': setting,
+      'title': ?title,
+      'status': ?status,
+      'ai_label': ?aiLabel,
+      'is_favorite': ?isFavorite,
+      'setting': ?setting,
     }) as Map<String, dynamic>;
     return _projectFromMap(data);
   }
@@ -294,8 +294,8 @@ class ProjectRepositoryImpl {
   }) async {
     final data = await _api.post('/projects/$projectId/render', data: {
       'mode': mode,
-      if (musicVolume != null) 'music_volume': musicVolume,
-      if (editingPreset != null) 'editing_preset': editingPreset,
+      'music_volume': ?musicVolume,
+      'editing_preset': ?editingPreset,
     }) as Map<String, dynamic>;
     return _jobFromMap(data);
   }

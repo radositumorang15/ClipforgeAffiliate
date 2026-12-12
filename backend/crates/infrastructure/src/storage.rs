@@ -74,7 +74,7 @@ impl Storage for LocalStorage {
 
     async fn copy_from(
         &self,
-        source: &PathBuf,
+        source: &Path,
         relative_dest: &str,
     ) -> Result<(String, String), DomainError> {
         let bytes = fs::read(source)

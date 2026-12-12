@@ -5,7 +5,7 @@ use domain::ports::FileWatcher;
 use domain::DomainError;
 use notify::RecursiveMode;
 use notify_debouncer_full::{new_debouncer, DebounceEventResult};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -29,7 +29,7 @@ impl NotifyFileWatcher {
         }
     }
 
-    fn is_ignored(path: &PathBuf) -> bool {
+    fn is_ignored(path: &Path) -> bool {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             return true;
         };
