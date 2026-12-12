@@ -159,7 +159,26 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
                     TextField(
                       controller: narCtrl,
                       maxLines: 3,
-                      decoration: const InputDecoration(labelText: 'Narasi Voiceover'),
+                      onChanged: (_) => setDlg(() {}),
+                      decoration: InputDecoration(
+                        labelText: 'Narasi Voiceover (maks ±2,5 kata/dtk)',
+                        helperText: () {
+                          final nw = narCtrl.text.trim().isEmpty
+                              ? 0
+                              : narCtrl.text.trim().split(RegExp(r'\s+')).length;
+                          final maxW = (dur * 2.5).floor();
+                          return nw > maxW
+                              ? '⚠ $nw / $maxW kata — terlalu panjang untuk ${dur.round()}s!'
+                              : '$nw / $maxW kata (pas untuk ${dur.round()}s)';
+                        }(),
+                        helperStyle: TextStyle(
+                          color: (narCtrl.text.trim().isNotEmpty &&
+                                  narCtrl.text.trim().split(RegExp(r'\s+')).length >
+                                      (dur * 2.5).floor())
+                              ? AppColors.dangerRed
+                              : AppColors.signalGreen,
+                        ),
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -273,13 +292,23 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
   Widget build(BuildContext context) {
     final projectAsync = ref.watch(projectDetailProvider(widget.projectId));
     final scenesAsync = ref.watch(projectScenesProvider(widget.projectId));
+    final project = projectAsync.asData?.value;
+    final productAsync = project != null
+        ? ref.watch(productDetailProvider(project.productId))
+        : const AsyncValue.loading();
+    final outfits = project != null
+        ? (ref.watch(characterOutfitsProvider(project.characterId)).asData?.value ?? [])
+        : [];
+    final outfitNames = <String, String>{for (final o in outfits) o.id: o.name};
+    final hasBenefits = productAsync.asData?.value.benefits.isNotEmpty ?? true;
     final pad = context.pagePadding;
     final isDesktop = context.isDesktop;
 
-    final leftPanel = _buildGeneratorPanel(projectAsync);
+    final leftPanel = _buildGeneratorPanel(projectAsync, hasBenefits);
     final rightPanel = _buildScenesList(
       scenesAsync,
-      projectAsync.asData?.value.targetDurationSec ?? 30,
+      project?.targetDurationSec ?? 30,
+      outfitNames,
     );
 
     if (isDesktop) {
@@ -309,7 +338,7 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
     );
   }
 
-  Widget _buildGeneratorPanel(AsyncValue<ProjectEntity> projectAsync) {
+  Widget _buildGeneratorPanel(AsyncValue<ProjectEntity> projectAsync, bool hasBenefits) {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
@@ -361,12 +390,44 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
             ],
           ),
           const SizedBox(height: 16),
+          if (!hasBenefits) ...[
+            Container(
+              padding: const EdgeInsets.all(12),
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: AppColors.solarOrange.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(AppDimens.radiusControl),
+                border: Border.all(color: AppColors.solarOrange),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '⚠ Keunggulan produk masih kosong!',
+                    style: AppTypography.label.copyWith(color: AppColors.solarOrange),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Sesuai aturan PRD, hanya keunggulan produk yang diisi yang boleh masuk script. Isi dulu di menu Produk agar AI tidak mengarang klaim.',
+                    style: AppTypography.caption.copyWith(color: AppColors.pureWhite),
+                  ),
+                  const SizedBox(height: 8),
+                  SecondaryButton(
+                    label: 'Isi Keunggulan Produk',
+                    icon: Icons.shopping_bag_outlined,
+                    accentColor: AppColors.solarOrange,
+                    onPressed: () => context.go('/products'),
+                  ),
+                ],
+              ),
+            ),
+          ],
           PrimaryButton(
             label: _mode == 'manual' ? 'Refresh Prompt Script' : 'Generate via API',
             icon: Icons.auto_awesome_rounded,
             loading: _loadingPrompt,
             expanded: true,
-            onPressed: _generate,
+            onPressed: hasBenefits ? _generate : null,
           ),
           if (_apiJobError != null) ...[
             const SizedBox(height: 12),
@@ -471,7 +532,11 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
     );
   }
 
-  Widget _buildScenesList(AsyncValue<List<SceneEntity>> scenesAsync, int targetSec) {
+  Widget _buildScenesList(
+    AsyncValue<List<SceneEntity>> scenesAsync,
+    int targetSec,
+    Map<String, String> outfitNames,
+  ) {
     return scenesAsync.when(
       data: (scenes) {
         final totalSec = scenes.fold<double>(0, (sum, s) => sum + s.durationSec);
@@ -530,6 +595,14 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
                         final words = (s.onScreenText ?? '').trim().isEmpty
                             ? 0
                             : s.onScreenText!.trim().split(RegExp(r'\s+')).length;
+                        final narWords = (s.narration ?? '').trim().isEmpty
+                            ? 0
+                            : s.narration!.trim().split(RegExp(r'\s+')).length;
+                        final maxNarWords = (s.durationSec * 2.5).floor();
+                        final narTooLong = narWords > maxNarWords;
+                        final outfitLabel = s.outfitId != null
+                            ? 'Outfit: ${outfitNames[s.outfitId] ?? "Override"}'
+                            : 'Outfit: Default proyek';
                         return Container(
                           key: ValueKey(s.id),
                           margin: const EdgeInsets.only(bottom: 12),
@@ -580,25 +653,91 @@ class _ScriptStageState extends ConsumerState<ScriptStage> {
                                   ),
                                 ],
                               ),
-                              if (s.onScreenText != null && s.onScreenText!.isNotEmpty) ...[
-                                const SizedBox(height: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: (words > 5 ? AppColors.dangerRed : AppColors.solarOrange)
-                                        .withValues(alpha: 0.18),
-                                    borderRadius: BorderRadius.circular(99),
-                                  ),
-                                  child: Text(
-                                    '"${s.onScreenText}" ($words/5 kata)',
-                                    style: AppTypography.caption.copyWith(
-                                      color:
-                                          words > 5 ? AppColors.dangerRed : AppColors.solarOrange,
-                                      fontWeight: FontWeight.w700,
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  Container(
+                                    padding:
+                                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: (narTooLong
+                                              ? AppColors.dangerRed
+                                              : AppColors.signalGreen)
+                                          .withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(99),
+                                      border: Border.all(
+                                        color: (narTooLong
+                                                ? AppColors.dangerRed
+                                                : AppColors.signalGreen)
+                                            .withValues(alpha: 0.5),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      narTooLong
+                                          ? '⚠ Narasi $narWords/$maxNarWords kata (terlalu panjang!)'
+                                          : 'Narasi $narWords/$maxNarWords kata',
+                                      style: AppTypography.caption.copyWith(
+                                        color: narTooLong
+                                            ? AppColors.dangerRed
+                                            : AppColors.signalGreen,
+                                        fontWeight: FontWeight.w700,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                  InkWell(
+                                    onTap: () => _openEditSceneDialog(scenes, s),
+                                    borderRadius: BorderRadius.circular(99),
+                                    child: Container(
+                                      padding:
+                                          const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: (s.outfitId != null
+                                                ? AppColors.solarOrange
+                                                : AppColors.charcoalMid)
+                                            .withValues(alpha: 0.2),
+                                        borderRadius: BorderRadius.circular(99),
+                                        border: Border.all(
+                                          color: s.outfitId != null
+                                              ? AppColors.solarOrange
+                                              : AppColors.strokeSubtle,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        outfitLabel,
+                                        style: AppTypography.caption.copyWith(
+                                          color: s.outfitId != null
+                                              ? AppColors.solarOrange
+                                              : AppColors.textSecondary,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  if (s.onScreenText != null && s.onScreenText!.isNotEmpty)
+                                    Container(
+                                      padding:
+                                          const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: (words > 5
+                                                ? AppColors.dangerRed
+                                                : AppColors.solarOrange)
+                                            .withValues(alpha: 0.18),
+                                        borderRadius: BorderRadius.circular(99),
+                                      ),
+                                      child: Text(
+                                        '"${s.onScreenText}" ($words/5 kata)',
+                                        style: AppTypography.caption.copyWith(
+                                          color: words > 5
+                                              ? AppColors.dangerRed
+                                              : AppColors.solarOrange,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
                               const SizedBox(height: 10),
                               Text('Narasi: ${s.narration ?? "-"}', style: AppTypography.body),
                               const SizedBox(height: 6),

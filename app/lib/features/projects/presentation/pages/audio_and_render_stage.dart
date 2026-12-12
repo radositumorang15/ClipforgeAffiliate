@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../../../../core/platform/sidecar_controller.dart';
@@ -40,6 +41,8 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
   double _speed = 1.0;
   bool _playing = false;
   double _musicVolume = 0.14;
+  double _sceneGapSec = 0.25;
+  String _subtitleStyle = 'orange_bold'; // orange_bold | minimal_white | electric_blue
   String _editingPreset = 'showcase'; // cepat | showcase | santai
   bool _rendering = false;
   bool _autoSyncing = false;
@@ -607,25 +610,74 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
             ),
           ),
           const SizedBox(height: 8),
+          // Per-scene Narration track with red overflow warning if narration > scene duration (DESIGN 7.8)
           _trackRow(
             icon: Icons.mic_none_rounded,
-            child: _WaveformTrackBar(
-              label: hasVoiceover ? 'Narration (Siap)' : 'Narration (Belum ada)',
-              icon: Icons.record_voice_over_rounded,
-              color: hasVoiceover
-                  ? AppColors.electricBlue
-                  : AppColors.electricBlue.withValues(alpha: 0.35),
-            ),
+            child: scenes.isEmpty
+                ? _WaveformTrackBar(
+                    label: hasVoiceover ? 'Narration (Siap)' : 'Narration (Belum ada)',
+                    icon: Icons.record_voice_over_rounded,
+                    color: hasVoiceover
+                        ? AppColors.electricBlue
+                        : AppColors.electricBlue.withValues(alpha: 0.35),
+                  )
+                : SizedBox(
+                    height: 36,
+                    child: Row(
+                      children: scenes.map((s) {
+                        final words = (s.narration ?? '').trim().isEmpty
+                            ? 0
+                            : s.narration!.trim().split(RegExp(r'\s+')).length;
+                        final estSpeechSec = words / 2.5;
+                        final overflows = estSpeechSec > s.durationSec;
+                        final barColor = overflows
+                            ? AppColors.dangerRed
+                            : hasVoiceover
+                                ? AppColors.electricBlue
+                                : AppColors.electricBlue.withValues(alpha: 0.45);
+                        return Expanded(
+                          flex: s.durationSec.round().clamp(2, 12),
+                          child: Tooltip(
+                            message:
+                                'S${s.idx}: $words kata (~${estSpeechSec.toStringAsFixed(1)}s / ${s.durationSec.toStringAsFixed(0)}s)${overflows ? " — TERLALU PANJANG!" : ""}',
+                            child: Container(
+                              margin: const EdgeInsets.symmetric(horizontal: 2),
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              decoration: BoxDecoration(
+                                color: barColor,
+                                borderRadius: BorderRadius.circular(AppDimens.radiusTrack),
+                              ),
+                              alignment: Alignment.center,
+                              child: Text(
+                                overflows
+                                    ? '⚠ S${s.idx} ${estSpeechSec.toStringAsFixed(1)}s'
+                                    : 'S${s.idx} · ${words}k',
+                                style: AppTypography.caption.copyWith(
+                                  color: AppColors.pureWhite,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 10.5,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
           ),
           const SizedBox(height: 8),
           _trackRow(
             icon: Icons.music_note_rounded,
             child: _WaveformTrackBar(
-              label: hasMusic ? 'Harmony (Siap)' : 'Harmony (Opsional)',
+              label: hasMusic
+                  ? 'Harmony (Siap · ${(_musicVolume * 100).round()}%)'
+                  : 'Harmony (Belum diimpor)',
               icon: Icons.music_note_rounded,
               color: hasMusic
                   ? AppColors.solarOrange
-                  : AppColors.solarOrange.withValues(alpha: 0.35),
+                  : AppColors.solarOrange.withValues(alpha: 0.28),
+              hasAudio: hasMusic,
             ),
           ),
         ],
@@ -666,38 +718,95 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
           children: [
             Text('Inspector', style: AppTypography.sectionTitle),
             const SizedBox(height: 12),
-            Text('Gaya Editing & Pacing', style: AppTypography.label),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                ('cepat', 'Cepat (2.5–3s)'),
-                ('showcase', 'Showcase (3–4s)'),
-                ('santai', 'Santai (4–5s)'),
-              ].map((p) {
-                final active = _editingPreset == p.$1;
-                return ChoiceChip(
-                  label: Text(p.$2),
-                  selected: active,
-                  selectedColor: AppColors.pureWhite,
-                  labelStyle: AppTypography.caption.copyWith(
-                    color: active ? AppColors.obsidian : AppColors.textSecondary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                  onSelected: (_) {
-                    setState(() => _editingPreset = p.$1);
-                    _autoSyncPreview(label: 'Menerapkan preset ${p.$2}...');
-                  },
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Otomatis: trim jeda >0.35s, multi-shot punch-in, J-cut 0.25s, karaoke ASS & sidechain ducking.',
-              style: AppTypography.caption,
-            ),
-            const Divider(height: 20),
+            if (!widget.isRenderMode) ...[
+              Text('Gaya Subtitle & Overlay', style: AppTypography.label),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ('orange_bold', 'Oranye Bold', AppColors.solarOrange),
+                  ('minimal_white', 'Minimal Putih', AppColors.pureWhite),
+                  ('electric_blue', 'Karaoke Biru', AppColors.electricBlue),
+                ].map((st) {
+                  final active = _subtitleStyle == st.$1;
+                  return InkWell(
+                    onTap: () => setState(() => _subtitleStyle = st.$1),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: active ? AppColors.surfacePressed : AppColors.obsidian,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: active ? st.$3 : AppColors.strokeSubtle,
+                          width: active ? 1.8 : 1,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(color: st.$3, shape: BoxShape.circle),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(st.$2, style: AppTypography.caption.copyWith(color: AppColors.pureWhite)),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Jeda Maks Antar Kalimat (${_sceneGapSec.toStringAsFixed(2)}s)',
+                style: AppTypography.caption,
+              ),
+              Slider(
+                value: _sceneGapSec,
+                min: 0.15,
+                max: 0.50,
+                divisions: 7,
+                activeColor: AppColors.electricBlue,
+                onChanged: (v) => setState(() => _sceneGapSec = v),
+              ),
+              const Divider(height: 16),
+            ] else ...[
+              Text('Gaya Editing & Pacing', style: AppTypography.label),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ('cepat', 'Cepat (2.5–3s)'),
+                  ('showcase', 'Showcase (3–4s)'),
+                  ('santai', 'Santai (4–5s)'),
+                ].map((p) {
+                  final active = _editingPreset == p.$1;
+                  return ChoiceChip(
+                    label: Text(p.$2),
+                    selected: active,
+                    selectedColor: AppColors.pureWhite,
+                    labelStyle: AppTypography.caption.copyWith(
+                      color: active ? AppColors.obsidian : AppColors.textSecondary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                    onSelected: (_) {
+                      setState(() => _editingPreset = p.$1);
+                      _autoSyncPreview(label: 'Menerapkan preset ${p.$2}...');
+                    },
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Otomatis: trim jeda >0.35s, multi-shot punch-in, J-cut 0.25s, karaoke ASS & sidechain ducking.',
+                style: AppTypography.caption,
+              ),
+              const Divider(height: 20),
+            ],
             Text('Suara Voiceover AI (Indonesia)', style: AppTypography.label),
             const SizedBox(height: 8),
             DropdownButtonFormField<String>(
@@ -808,20 +917,28 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
         ),
         Row(
           mainAxisSize: MainAxisSize.min,
-          children: [
-            SecondaryButton(
-              label: 'Preview 540p',
-              icon: Icons.play_circle_outline_rounded,
-              onPressed: _rendering ? null : () => _triggerRender('preview'),
-            ),
-            const SizedBox(width: 10),
-            PrimaryButton(
-              label: 'Export 1080p',
-              icon: Icons.download_rounded,
-              loading: _rendering,
-              onPressed: () => _triggerRender('final'),
-            ),
-          ],
+          children: widget.isRenderMode
+              ? [
+                  SecondaryButton(
+                    label: 'Preview 540p',
+                    icon: Icons.play_circle_outline_rounded,
+                    onPressed: _rendering ? null : () => _triggerRender('preview'),
+                  ),
+                  const SizedBox(width: 10),
+                  PrimaryButton(
+                    label: 'Export 1080p',
+                    icon: Icons.download_rounded,
+                    loading: _rendering,
+                    onPressed: () => _triggerRender('final'),
+                  ),
+                ]
+              : [
+                  PrimaryButton(
+                    label: 'Lanjut ke Render',
+                    icon: Icons.arrow_forward_rounded,
+                    onPressed: () => context.go('/projects/${widget.projectId}/render'),
+                  ),
+                ],
         ),
       ],
     );
@@ -833,11 +950,15 @@ class _WaveformTrackBar extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.color,
+    this.hasAudio = true,
   });
 
   final String label;
   final IconData icon;
   final Color color;
+  final bool hasAudio;
+
+  static const _bars = [5, 11, 18, 9, 15, 20, 7, 14, 19, 10, 6, 16, 13, 20, 8, 12, 17, 6, 15, 11];
 
   @override
   Widget build(BuildContext context) {
@@ -857,22 +978,24 @@ class _WaveformTrackBar extends StatelessWidget {
             style: AppTypography.label.copyWith(fontSize: 12, color: AppColors.pureWhite),
           ),
           const SizedBox(width: 12),
-          Expanded(
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: List.generate(24, (i) {
-                final h = 6.0 + ((i * 7 + 3) % 14);
-                return Container(
-                  width: 2,
-                  height: h,
-                  decoration: BoxDecoration(
-                    color: AppColors.pureWhite.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                );
-              }),
+          if (hasAudio)
+            Expanded(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: _bars
+                    .map(
+                      (h) => Container(
+                        width: 2.5,
+                        height: h.toDouble(),
+                        decoration: BoxDecoration(
+                          color: AppColors.pureWhite.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
             ),
-          ),
         ],
       ),
     );

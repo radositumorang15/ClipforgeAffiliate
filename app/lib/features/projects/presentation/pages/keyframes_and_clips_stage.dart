@@ -576,32 +576,51 @@ class _AssetWorkflowStageState extends ConsumerState<AssetWorkflowStage> {
                 ),
                 const SizedBox(height: 6),
                 Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                  spacing: 10,
+                  runSpacing: 10,
                   children: _activeBundle!.referencePaths.map((rel) {
+                    final roleLabel = rel.contains('/characters/') && rel.contains('/outfits/')
+                        ? 'Outfit'
+                        : rel.contains('/characters/')
+                            ? 'Karakter'
+                            : rel.contains('/products/')
+                                ? 'Produk'
+                                : rel.contains('/keyframes/')
+                                    ? (widget.isKeyframe ? 'Scene 1' : 'Keyframe')
+                                    : 'Ref';
                     return Tooltip(
-                      message: 'Klik untuk buka file referensi di Explorer',
+                      message: 'Klik untuk buka file referensi ($roleLabel) di Explorer',
                       child: InkWell(
                         onTap: () => _openReferenceInExplorer(rel),
                         borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          width: 56,
-                          height: 56,
-                          decoration: BoxDecoration(
-                            color: AppColors.obsidian,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppColors.strokeSubtle),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: conn != null
-                              ? Image.network(
-                                  conn.fileUrl(rel),
-                                  headers: conn.authHeaders,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) =>
-                                      const Icon(Icons.image_outlined, size: 20),
-                                )
-                              : const Icon(Icons.image_outlined, size: 20),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 58,
+                              height: 58,
+                              decoration: BoxDecoration(
+                                color: AppColors.obsidian,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: AppColors.strokeSubtle),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: conn != null
+                                  ? Image.network(
+                                      conn.fileUrl(rel),
+                                      headers: conn.authHeaders,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, _, _) =>
+                                          const Icon(Icons.image_outlined, size: 20),
+                                    )
+                                  : const Icon(Icons.image_outlined, size: 20),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              roleLabel,
+                              style: AppTypography.caption.copyWith(fontSize: 10),
+                            ),
+                          ],
                         ),
                       ),
                     );

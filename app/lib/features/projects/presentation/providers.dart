@@ -80,6 +80,11 @@ final productsListProvider = FutureProvider<List<ProductEntity>>((ref) async {
   return repo.list();
 });
 
+final productDetailProvider = FutureProvider.family<ProductEntity, String>((ref, id) async {
+  final repo = await ref.watch(productRepositoryProvider.future);
+  return repo.get(id);
+});
+
 final importsListProvider = FutureProvider<List<ImportCandidateEntity>>((ref) async {
   final repo = await ref.watch(projectRepositoryProvider.future);
   return repo.listImports();

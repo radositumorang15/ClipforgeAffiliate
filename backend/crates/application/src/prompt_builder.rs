@@ -133,13 +133,18 @@ impl PromptBuilder {
             refs.push(kf.to_string());
         }
         let expected_filename = format!("scene_{:02}_clip", scene.idx);
+        let raw_cam = scene
+            .camera_motion
+            .as_deref()
+            .unwrap_or("gerakan kamera perlahan mendekat");
+        let action_cue = format!(
+            "Karakter bergerak natural dengan ekspresi hidup dan gestur tangan halus sesuai konteks: {}",
+            scene.visual_description
+        );
         let prompt_text = MOTION_TEMPLATE
             .replace("{duration}", &format!("{:.0}", scene.duration_sec))
-            .replace(
-                "{camera_motion}",
-                scene.camera_motion.as_deref().unwrap_or("slow smooth pan"),
-            )
-            .replace("{action}", &scene.visual_description);
+            .replace("{camera_motion}", raw_cam)
+            .replace("{action}", &action_cue);
 
         PromptBundle {
             id: PromptBundleId::new(),

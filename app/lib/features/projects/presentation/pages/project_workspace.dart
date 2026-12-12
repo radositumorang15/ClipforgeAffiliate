@@ -146,7 +146,9 @@ class _ProjectWorkspaceState extends ConsumerState<ProjectWorkspace> {
       if (scenes.isEmpty) return null;
       if (scenes.any((s) => s.clipStatus == 'awaiting')) return AppColors.solarOrange;
       if (scenes.any((s) => s.clipStatus == 'ready')) return AppColors.electricBlue;
-      if (scenes.any((s) => s.clipStatus == 'approved')) return AppColors.signalGreen;
+      if (scenes.every((s) => s.clipStatus == 'approved' || s.useKenBurnsFallback)) {
+        return AppColors.signalGreen;
+      }
       return null;
     }
     if (stageKey == 'audio') {
@@ -173,8 +175,21 @@ class _ProjectWorkspaceState extends ConsumerState<ProjectWorkspace> {
     final awaitingScene = scenes
         .where((s) => s.keyframeStatus == 'awaiting' || s.clipStatus == 'awaiting')
         .firstOrNull;
-    final approvedCount = scenes.where((s) => s.keyframeStatus == 'approved').length;
+    final kfApproved = scenes.where((s) => s.keyframeStatus == 'approved').length;
+    final clipReadyOrDone =
+        scenes.where((s) => s.clipStatus == 'approved' || s.useKenBurnsFallback).length;
     final totalScenes = scenes.length;
+    final hasVoiceover = assets.any((a) => a.kind == 'voiceover');
+    final hasRender = assets.any((a) => a.kind == 'render');
+
+    final stageBadgeLabel = switch (widget.currentStage) {
+      'script' => '$totalScenes Scene',
+      'keyframes' => 'Keyframe $kfApproved/$totalScenes',
+      'clips' => 'Klip $clipReadyOrDone/$totalScenes',
+      'audio' => hasVoiceover ? 'Audio Siap' : 'Audio Belum',
+      'render' => hasRender ? 'MP4 Siap' : 'Belum Render',
+      _ => '$kfApproved/$totalScenes Siap',
+    };
 
     return Column(
       children: [
@@ -220,7 +235,7 @@ class _ProjectWorkspaceState extends ConsumerState<ProjectWorkspace> {
                         ],
                       ),
                       Text(
-                        '${p.template} · ${formatDuration(p.targetDurationSec)} · Scene siap $approvedCount/$totalScenes',
+                        '${p.template} · ${formatDuration(p.targetDurationSec)} · $stageBadgeLabel',
                         style: AppTypography.caption,
                       ),
                     ],
@@ -232,7 +247,7 @@ class _ProjectWorkspaceState extends ConsumerState<ProjectWorkspace> {
               if (!isMobile)
                 GlassPill(
                   icon: Icons.layers_rounded,
-                  label: '$approvedCount/$totalScenes Siap',
+                  label: stageBadgeLabel,
                 ),
             ],
           ),
