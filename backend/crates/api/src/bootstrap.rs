@@ -86,6 +86,8 @@ pub async fn build_state(
         Arc::new(TtsJobHandler::new(
             repos.clone(),
             repos.clone(),
+            storage.clone(),
+            media.clone(),
             tts_provider,
         )),
     );

@@ -72,7 +72,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         );
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$e')));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -90,7 +93,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         final map = (data['settings'] as Map<String, dynamic>? ?? {});
         _watchFolderCtrl.text = (map['watch_folder'] ?? '').toString();
         _ffmpegPathCtrl.text = (map['ffmpeg_path'] ?? '').toString();
-        _geminiModelCtrl.text = (map['gemini_model'] ?? 'gemini-2.5-flash').toString();
+        _geminiModelCtrl.text = (map['gemini_model'] ?? 'gemini-2.5-flash')
+            .toString();
         _initialized = true;
       }
     });
@@ -98,7 +102,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final navList = _sections.map((s) {
       final active = widget.section == s.$1;
       return ListTile(
-        leading: Icon(s.$3, color: active ? AppColors.pureWhite : AppColors.textSecondary, size: 20),
+        leading: Icon(
+          s.$3,
+          color: active ? AppColors.pureWhite : AppColors.textSecondary,
+          size: 20,
+        ),
         title: Text(
           s.$2,
           style: AppTypography.label.copyWith(
@@ -135,7 +143,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       onSelected: (_) => context.go('/settings/${s.$1}'),
                       selectedColor: AppColors.pureWhite,
                       labelStyle: AppTypography.label.copyWith(
-                        color: active ? AppColors.obsidian : AppColors.textSecondary,
+                        color: active
+                            ? AppColors.obsidian
+                            : AppColors.textSecondary,
                       ),
                     ),
                   );
@@ -165,7 +175,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     AsyncValue<dynamic> healthAsync,
   ) {
     final keySet = settingsAsync.asData?.value['gemini_api_key_set'] == true;
-    final keyMasked = settingsAsync.asData?.value['gemini_api_key_masked']?.toString();
+    final keyMasked = settingsAsync.asData?.value['gemini_api_key_masked']
+        ?.toString();
 
     return Container(
       constraints: const BoxConstraints(maxWidth: 640),
@@ -177,205 +188,249 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       ),
       child: switch (widget.section) {
         'folders' => Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Folder Import & FFmpeg', style: AppTypography.sectionTitle),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _watchFolderCtrl,
-                      decoration: const InputDecoration(labelText: 'Folder Downloads Watcher'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  SecondaryButton(
-                    label: 'Pilih',
-                    onPressed: () async {
-                      final uri = await FilePicker.pickDirectory();
-                      if (uri != null) {
-                        final path = uri.isScheme('file') ? uri.toFilePath() : uri.toString();
-                        setState(() => _watchFolderCtrl.text = path);
-                      }
-                    },
-                  ),
-                ],
-              ),
-              if (!kIsWeb && Platform.isWindows) ...[
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    icon: const Icon(Icons.download_for_offline_outlined, size: 17),
-                    label: const Text('Pakai Folder Downloads Windows (1-klik)'),
-                    onPressed: () {
-                      final home = Platform.environment['USERPROFILE'];
-                      if (home != null && home.isNotEmpty) {
-                        final dl = '$home\\Downloads';
-                        setState(() => _watchFolderCtrl.text = dl);
-                        _save({'watch_folder': dl});
-                      }
-                    },
-                  ),
-                ),
-              ],
-              const SizedBox(height: 14),
-              TextField(
-                controller: _ffmpegPathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Path FFmpeg (kosongkan untuk deteksi otomatis)',
-                  hintText: 'ffmpeg',
-                ),
-              ),
-              const SizedBox(height: 18),
-              PrimaryButton(
-                label: 'Simpan Folder',
-                loading: _saving,
-                onPressed: () => _save({
-                  'watch_folder': _watchFolderCtrl.text.trim(),
-                  'ffmpeg_path': _ffmpegPathCtrl.text.trim(),
-                }),
-              ),
-            ],
-          ),
-        'providers' => Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Provider Gemini Teks (Opsional)', style: AppTypography.sectionTitle),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: (keySet ? AppColors.signalGreen : AppColors.charcoalMid)
-                      .withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(AppDimens.radiusControl),
-                  border: Border.all(
-                    color: keySet ? AppColors.signalGreen : AppColors.strokeSubtle,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      keySet ? Icons.verified_user_rounded : Icons.key_off_rounded,
-                      color: keySet ? AppColors.signalGreen : AppColors.textMuted,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            keySet
-                                ? 'API Key Tersimpan Aman (tidak perlu diisi ulang)'
-                                : 'Belum ada API Key — mode Manual Rp0 tetap aktif',
-                            style: AppTypography.label.copyWith(
-                              color: keySet ? AppColors.signalGreen : AppColors.pureWhite,
-                            ),
-                          ),
-                          if (keySet && keyMasked != null) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              'Key aktif: $keyMasked (Secure Storage + OS Keyring)',
-                              style: AppTypography.promptMono.copyWith(fontSize: 11.5),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    if (keySet)
-                      TextButton(
-                        onPressed: _saving ? null : () => _save({'gemini_api_key': ''}),
-                        child: Text(
-                          'Hapus Key',
-                          style: AppTypography.label.copyWith(color: AppColors.dangerRed),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _geminiKeyCtrl,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: keySet ? 'Ganti Gemini API Key (opsional)' : 'Masukkan Gemini API Key',
-                  hintText: keySet ? 'Kosongkan jika tetap memakai key tersimpan' : 'AIza...',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _geminiModelCtrl,
-                decoration: const InputDecoration(labelText: 'Model Gemini'),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']
-                    .map(
-                      (m) => ActionChip(
-                        label: Text(m, style: AppTypography.caption.copyWith(color: AppColors.pureWhite)),
-                        backgroundColor: AppColors.obsidian,
-                        side: const BorderSide(color: AppColors.strokeSubtle),
-                        onPressed: () => setState(() => _geminiModelCtrl.text = m),
-                      ),
-                    )
-                    .toList(),
-              ),
-              const SizedBox(height: 18),
-              PrimaryButton(
-                label: 'Simpan Provider',
-                loading: _saving,
-                onPressed: () => _save({
-                  if (_geminiKeyCtrl.text.trim().isNotEmpty)
-                    'gemini_api_key': _geminiKeyCtrl.text.trim(),
-                  'gemini_model': _geminiModelCtrl.text.trim(),
-                }),
-              ),
-            ],
-          ),
-        'about' => healthAsync.when(
-            data: (h) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Folder Import & FFmpeg', style: AppTypography.sectionTitle),
+            const SizedBox(height: 14),
+            Row(
               children: [
-                Text('Status Backend & FFmpeg', style: AppTypography.sectionTitle),
-                const SizedBox(height: 12),
-                Text('Backend: v${h.backendVersion} (API v${h.apiVersion})', style: AppTypography.body),
-                const SizedBox(height: 6),
-                Text(
-                  'FFmpeg: ${h.ffmpegAvailable ? "Tersedia (${h.ffmpegVersion})" : "Tidak ditemukan"}',
-                  style: AppTypography.body.copyWith(
-                    color: h.ffmpegAvailable ? AppColors.signalGreen : AppColors.dangerRed,
+                Expanded(
+                  child: TextField(
+                    controller: _watchFolderCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Folder Downloads Watcher',
+                    ),
                   ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  'Folder Watcher: ${h.watcherActive ? h.watchFolder : "Belum aktif"}',
-                  style: AppTypography.bodySmall,
+                const SizedBox(width: 8),
+                SecondaryButton(
+                  label: 'Pilih',
+                  onPressed: () async {
+                    final uri = await FilePicker.pickDirectory();
+                    if (uri != null) {
+                      final path = uri.isScheme('file')
+                          ? uri.toFilePath()
+                          : uri.toString();
+                      setState(() => _watchFolderCtrl.text = path);
+                    }
+                  },
                 ),
               ],
             ),
-            loading: () => const SkeletonBox(height: 90),
-            error: (e, _) => Text('Backend tidak terjangkau: $e'),
-          ),
-        _ => Column(
+            if (!kIsWeb && Platform.isWindows) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(
+                    Icons.download_for_offline_outlined,
+                    size: 17,
+                  ),
+                  label: const Text('Pakai Folder Downloads Windows (1-klik)'),
+                  onPressed: () {
+                    final home = Platform.environment['USERPROFILE'];
+                    if (home != null && home.isNotEmpty) {
+                      final dl = '$home\\Downloads';
+                      setState(() => _watchFolderCtrl.text = dl);
+                      _save({'watch_folder': dl});
+                    }
+                  },
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            TextField(
+              controller: _ffmpegPathCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Path FFmpeg (kosongkan untuk deteksi otomatis)',
+                hintText: 'ffmpeg',
+              ),
+            ),
+            const SizedBox(height: 18),
+            PrimaryButton(
+              label: 'Simpan Folder',
+              loading: _saving,
+              onPressed: () => _save({
+                'watch_folder': _watchFolderCtrl.text.trim(),
+                'ffmpeg_path': _ffmpegPathCtrl.text.trim(),
+              }),
+            ),
+          ],
+        ),
+        'providers' => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Provider Gemini Teks (Opsional)',
+              style: AppTypography.sectionTitle,
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: (keySet ? AppColors.signalGreen : AppColors.charcoalMid)
+                    .withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(AppDimens.radiusControl),
+                border: Border.all(
+                  color: keySet
+                      ? AppColors.signalGreen
+                      : AppColors.strokeSubtle,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    keySet
+                        ? Icons.verified_user_rounded
+                        : Icons.key_off_rounded,
+                    color: keySet ? AppColors.signalGreen : AppColors.textMuted,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          keySet
+                              ? 'API Key Tersimpan Aman (tidak perlu diisi ulang)'
+                              : 'Belum ada API Key — mode Manual Rp0 tetap aktif',
+                          style: AppTypography.label.copyWith(
+                            color: keySet
+                                ? AppColors.signalGreen
+                                : AppColors.pureWhite,
+                          ),
+                        ),
+                        if (keySet && keyMasked != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            'Key aktif: $keyMasked (Secure Storage + OS Keyring)',
+                            style: AppTypography.promptMono.copyWith(
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (keySet)
+                    TextButton(
+                      onPressed: _saving
+                          ? null
+                          : () => _save({'gemini_api_key': ''}),
+                      child: Text(
+                        'Hapus Key',
+                        style: AppTypography.label.copyWith(
+                          color: AppColors.dangerRed,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _geminiKeyCtrl,
+              obscureText: true,
+              decoration: InputDecoration(
+                labelText: keySet
+                    ? 'Ganti Gemini API Key (opsional)'
+                    : 'Masukkan Gemini API Key',
+                hintText: keySet
+                    ? 'Kosongkan jika tetap memakai key tersimpan'
+                    : 'AIza...',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _geminiModelCtrl,
+              decoration: const InputDecoration(labelText: 'Model Gemini'),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children:
+                  ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']
+                      .map(
+                        (m) => ActionChip(
+                          label: Text(
+                            m,
+                            style: AppTypography.caption.copyWith(
+                              color: AppColors.pureWhite,
+                            ),
+                          ),
+                          backgroundColor: AppColors.obsidian,
+                          side: const BorderSide(color: AppColors.strokeSubtle),
+                          onPressed: () =>
+                              setState(() => _geminiModelCtrl.text = m),
+                        ),
+                      )
+                      .toList(),
+            ),
+            const SizedBox(height: 18),
+            PrimaryButton(
+              label: 'Simpan Provider',
+              loading: _saving,
+              onPressed: () => _save({
+                if (_geminiKeyCtrl.text.trim().isNotEmpty)
+                  'gemini_api_key': _geminiKeyCtrl.text.trim(),
+                'gemini_model': _geminiModelCtrl.text.trim(),
+              }),
+            ),
+          ],
+        ),
+        'about' => healthAsync.when(
+          data: (h) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Pengaturan ${widget.section.toUpperCase()}', style: AppTypography.sectionTitle),
-              const SizedBox(height: 10),
               Text(
-                'Tema Gelap Obsidian (#191719) aktif sebagai standar AffiliateClip v1. Gunakan tombol di bawah untuk mengulang Setup Awal.',
-                style: AppTypography.bodySmall,
+                'Status Backend & FFmpeg',
+                style: AppTypography.sectionTitle,
               ),
-              const SizedBox(height: 16),
-              SecondaryButton(
-                label: 'Buka Setup Awal',
-                icon: Icons.rocket_launch_outlined,
-                onPressed: () => context.go('/setup'),
+              const SizedBox(height: 12),
+              Text(
+                'Backend: v${h.backendVersion} (API v${h.apiVersion})',
+                style: AppTypography.body,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'FFmpeg: ${h.ffmpegAvailable ? "Tersedia (${h.ffmpegVersion})" : "Tidak ditemukan"}',
+                style: AppTypography.body.copyWith(
+                  color: h.ffmpegAvailable
+                      ? AppColors.signalGreen
+                      : AppColors.dangerRed,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Folder Watcher: ${h.watcherActive ? h.watchFolder : "Belum aktif"}',
+                style: AppTypography.bodySmall,
               ),
             ],
           ),
+          loading: () => const SkeletonBox(height: 90),
+          error: (e, _) => Text('Backend tidak terjangkau: $e'),
+        ),
+        _ => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Pengaturan ${widget.section.toUpperCase()}',
+              style: AppTypography.sectionTitle,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Tema Gelap Obsidian (#191719) aktif sebagai standar AffiliateClip v1. Gunakan tombol di bawah untuk mengulang Setup Awal.',
+              style: AppTypography.bodySmall,
+            ),
+            const SizedBox(height: 16),
+            SecondaryButton(
+              label: 'Buka Setup Awal',
+              icon: Icons.rocket_launch_outlined,
+              onPressed: () => context.go('/setup'),
+            ),
+          ],
+        ),
       },
     );
   }

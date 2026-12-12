@@ -96,6 +96,8 @@ impl JobHandler for ScriptJobHandler {
 pub struct TtsJobHandler {
     scenes: Arc<dyn SceneRepository>,
     assets: Arc<dyn AssetRepository>,
+    storage: Arc<dyn Storage>,
+    media: Arc<dyn MediaProcessor>,
     tts: Arc<dyn TtsProvider>,
 }
 
@@ -103,10 +105,24 @@ impl TtsJobHandler {
     pub fn new(
         scenes: Arc<dyn SceneRepository>,
         assets: Arc<dyn AssetRepository>,
+        storage: Arc<dyn Storage>,
+        media: Arc<dyn MediaProcessor>,
         tts: Arc<dyn TtsProvider>,
     ) -> Self {
-        Self { scenes, assets, tts }
+        Self {
+            scenes,
+            assets,
+            storage,
+            media,
+            tts,
+        }
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SceneAudioTiming {
+    scene_idx: i32,
+    duration_sec: f64,
 }
 
 #[async_trait]
@@ -116,22 +132,158 @@ impl JobHandler for TtsJobHandler {
             .job
             .project_id
             .ok_or_else(|| DomainError::validation("Job TTS memerlukan project_id"))?;
-        let scenes = self.scenes.list_by_project(project_id).await?;
-        let full_text = scenes
-            .iter()
-            .filter_map(|s| s.narration.as_deref())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut scenes = self.scenes.list_by_project(project_id).await?;
+        if scenes.is_empty() {
+            return Err(DomainError::validation("Proyek belum memiliki scene"));
+        }
 
-        ctx.report_progress(0.3).await;
-        let result = self
-            .tts
-            .synthesize(TtsRequest {
-                text: full_text,
-                language: "id".into(),
-                speed: 1.0,
-                output_relative_path: format!("projects/{project_id}/audio/voiceover.wav"),
-            })
+        let tmp_dir = self
+            .storage
+            .data_dir()
+            .join("tmp")
+            .join(format!("tts_{}", uuid::Uuid::now_v7()));
+        tokio::fs::create_dir_all(&tmp_dir)
+            .await
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+        let total = scenes.len().max(1) as f64;
+        let mut trimmed_wavs: Vec<std::path::PathBuf> = Vec::with_capacity(scenes.len());
+        let mut timings: Vec<SceneAudioTiming> = Vec::with_capacity(scenes.len());
+        let mut total_duration = 0.0;
+
+        // Synthesize EACH scene individually, trim dead silences (>0.28s), and measure EXACT duration!
+        for (i, scene) in scenes.iter_mut().enumerate() {
+            let text = scene
+                .narration
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
+            let seg_wav = tmp_dir.join(format!("scene_{:02}.wav", scene.idx));
+            if text.is_empty() {
+                // Generate silent WAV matching scene.duration_sec
+                let _ = tokio::process::Command::new("ffmpeg")
+                    .args([
+                        "-y",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "anullsrc=r=44100:cl=stereo",
+                        "-t",
+                        &format!("{:.3}", scene.duration_sec),
+                        "-c:a",
+                        "pcm_s16le",
+                    ])
+                    .arg(&seg_wav)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true)
+                    .status()
+                    .await;
+            } else {
+                let raw_rel = format!("tmp/tts_raw_{}_{:02}.wav", project_id, scene.idx);
+                let res = self
+                    .tts
+                    .synthesize(TtsRequest {
+                        text,
+                        language: "id".into(),
+                        speed: 1.05,
+                        output_relative_path: raw_rel,
+                    })
+                    .await?;
+                let raw_abs = self.storage.resolve_safe(&res.relative_path)?;
+
+                // Trim leading/trailing silence & internal gaps > 0.28s, add 0.14s natural breath at end
+                let st = tokio::process::Command::new("ffmpeg")
+                    .args(["-y", "-i"])
+                    .arg(&raw_abs)
+                    .args([
+                        "-af",
+                        "silenceremove=start_periods=1:start_threshold=-40dB:stop_periods=-1:stop_duration=0.28:stop_threshold=-40dB,apad=pad_dur=0.14,aresample=44100,aformat=channel_layouts=stereo",
+                        "-c:a",
+                        "pcm_s16le",
+                    ])
+                    .arg(&seg_wav)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true)
+                    .status()
+                    .await;
+                let _ = self.storage.remove_file(&res.relative_path).await;
+                if !matches!(st, Ok(s) if s.success()) || !seg_wav.exists() {
+                    return Err(DomainError::Internal(format!(
+                        "Gagal memproses audio TTS scene {}",
+                        scene.idx
+                    )));
+                }
+            }
+
+            // Probe EXACT duration of this scene's spoken audio so video + subtitle lock 1:1!
+            let exact_dur = self
+                .media
+                .probe(&seg_wav)
+                .await
+                .ok()
+                .and_then(|m| m.duration_sec)
+                .unwrap_or(scene.duration_sec)
+                .clamp(2.0, 12.0);
+
+            scene.duration_sec = (exact_dur * 100.0).round() / 100.0;
+            self.scenes.save(scene).await?;
+
+            timings.push(SceneAudioTiming {
+                scene_idx: scene.idx,
+                duration_sec: exact_dur,
+            });
+            trimmed_wavs.push(seg_wav);
+            total_duration += exact_dur;
+
+            ctx.report_progress(0.1 + ((i + 1) as f64 / total) * 0.78)
+                .await;
+        }
+
+        // Concatenate all exact per-scene WAVs into one continuous synced voiceover
+        let concat_txt = tmp_dir.join("audio_concat.txt");
+        let list_body = trimmed_wavs
+            .iter()
+            .map(|p| format!("file '{}'", p.to_string_lossy().replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        tokio::fs::write(&concat_txt, list_body)
+            .await
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+        let out_rel = format!("projects/{project_id}/audio/voiceover_synced.wav");
+        let out_abs = self.storage.resolve_safe(&out_rel)?;
+        if let Some(parent) = out_abs.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| DomainError::Storage(e.to_string()))?;
+        }
+
+        let concat_st = tokio::process::Command::new("ffmpeg")
+            .args(["-y", "-f", "concat", "-safe", "0", "-i"])
+            .arg(&concat_txt)
+            .args(["-c:a", "pcm_s16le"])
+            .arg(&out_abs)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await
+            .map_err(|e| DomainError::DependencyUnavailable(format!("FFmpeg audio concat gagal: {e}")))?;
+
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        if !concat_st.success() {
+            return Err(DomainError::Internal("Gagal menggabungkan audio TTS per scene".into()));
+        }
+
+        // Persist exact per-scene timings so RenderJobHandler knows audio is pre-trimmed & synced
+        let timings_rel = format!("projects/{project_id}/audio/timings.json");
+        let timings_json = serde_json::to_string_pretty(&timings).unwrap_or_else(|_| "[]".into());
+        self.storage
+            .write_bytes(&timings_rel, timings_json.as_bytes())
             .await?;
 
         let asset = Asset {
@@ -140,11 +292,11 @@ impl JobHandler for TtsJobHandler {
             scene_id: None,
             kind: AssetKind::Voiceover,
             version: 1,
-            path: result.relative_path.clone(),
+            path: out_rel.clone(),
             sha256: None,
             width: None,
             height: None,
-            duration_sec: Some(result.duration_sec),
+            duration_sec: Some(total_duration),
             source: AssetSource::GeneratedLocal,
             created_at: Utc::now(),
         };
@@ -152,7 +304,13 @@ impl JobHandler for TtsJobHandler {
         ctx.report_progress(1.0).await;
 
         Ok(Some(
-            serde_json::json!({ "asset_id": asset.id, "path": asset.path }).to_string(),
+            serde_json::json!({
+                "asset_id": asset.id,
+                "path": asset.path,
+                "duration_sec": total_duration,
+                "synced_scenes": timings.len()
+            })
+            .to_string(),
         ))
     }
 }
@@ -245,6 +403,14 @@ impl JobHandler for RenderJobHandler {
             Some(ass_rel),
             out_rel.clone(),
         )?;
+
+        // If voiceover was generated per-scene (voiceover_synced.wav + timings.json),
+        // silences are ALREADY trimmed per scene — do NOT run silenceremove again or subtitle timestamps will drift!
+        if let Some(ref vo) = plan.voiceover_path {
+            if vo.ends_with("voiceover_synced.wav") {
+                plan.trim_silences = false;
+            }
+        }
 
         if let Some(ref val) = payload_json {
             if let Some(vol) = val.get("music_volume").and_then(|v| v.as_f64()) {

@@ -164,8 +164,13 @@ impl MediaProcessor for FfmpegMediaProcessor {
                 let frames = (seg.duration_sec * (plan.fps as f64)).round().max(30.0) as i32;
                 let z_start = seg.punch_in_start.clamp(1.0, 1.3);
                 let z_delta = (seg.punch_in_end - z_start).clamp(0.0, 0.25);
+                // 3x supersampling before zoompan eliminates integer-rounding pixel jitter ("goyang")!
+                let super_w = plan.width * 3;
+                let super_h = plan.height * 3;
                 let vf = format!(
-                    "scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},zoompan=z='{z_start:.3}+{z_delta:.3}*on/{frames}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps},format=yuv420p",
+                    "scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,crop={sw}:{sh},zoompan=z='{z_start:.4}+{z_delta:.4}*on/{frames}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps},format=yuv420p",
+                    sw = super_w,
+                    sh = super_h,
                     w = plan.width,
                     h = plan.height,
                     fps = plan.fps

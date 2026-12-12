@@ -193,20 +193,17 @@ impl RenderPlanner {
              Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
         );
 
-        let j_cut = preset.j_cut_offset_sec();
+        let _ = preset;
         let mut cursor = 0.0;
 
-        for (idx, scene) in scenes.iter().enumerate() {
+        for scene in scenes.iter() {
             let start = cursor;
             let end = cursor + scene.duration_sec;
 
-            // Narration karaoke: lead by J-cut on scene 2+ so audio bridges cuts naturally
-            let speech_start = if idx > 0 {
-                (start - j_cut).max(0.0)
-            } else {
-                start
-            };
-            let speech_dur = (end - speech_start).max(1.0);
+            // Lock karaoke timing 1:1 to exact per-scene spoken audio (leave 0.12s trailing breath)
+            let speech_start = start;
+            let speech_end = (end - 0.12).max(start + 0.5);
+            let speech_dur = (speech_end - speech_start).max(0.5);
 
             if let Some(ref narration) = scene.narration {
                 let words: Vec<&str> = narration.split_whitespace().collect();
