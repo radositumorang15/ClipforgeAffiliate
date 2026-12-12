@@ -9,6 +9,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/responsive.dart';
 import '../../../core/widgets/app_widgets.dart';
+import '../../../core/widgets/job_progress_dialog.dart';
 import '../../projects/presentation/providers.dart';
 
 class SettingsPage extends ConsumerStatefulWidget {
@@ -29,6 +30,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _testingKey = false;
   bool? _testSuccess;
   String? _testMessage;
+  bool _backupBusy = false;
+  String? _backupResult;
   bool _initialized = false;
 
   static const _sections = [
@@ -126,6 +129,94 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           _testMessage = '$e';
         });
       }
+    }
+  }
+
+  Future<void> _exportFullBackupZip() async {
+    setState(() {
+      _backupBusy = true;
+      _backupResult = null;
+    });
+    try {
+      final res = await runWithLoadingDialog<Map<String, dynamic>>(
+        context,
+        message: 'Mengemas database, karakter, produk, proyek & semua foto ke ZIP...',
+        action: () async {
+          final repo = await ref.read(projectRepositoryProvider.future);
+          return repo.exportFullBackup();
+        },
+      );
+      if (!mounted) return;
+      final zipPath = res['zip_path'] as String? ?? '';
+      final sizeMb = ((res['size_bytes'] as num? ?? 0) / (1024 * 1024)).toStringAsFixed(1);
+      final msg =
+          'Backup ZIP berhasil disimpan ($sizeMb MB)!\n'
+          'Lokasi: $zipPath\n'
+          'Isi: ${res['characters']} Karakter, ${res['outfits']} Outfit, '
+          '${res['products']} Produk, ${res['projects']} Proyek, '
+          '${res['files_count']} file foto/video/audio.';
+      setState(() => _backupResult = msg);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Backup disimpan ke Downloads (${res['filename']})')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal membuat backup ZIP: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
+  Future<void> _importFullBackupZip() async {
+    final picked = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['zip'],
+    );
+    final zipPath = picked.firstOrNull?.path;
+    if (zipPath == null || !mounted) return;
+
+    setState(() {
+      _backupBusy = true;
+      _backupResult = null;
+    });
+    try {
+      final res = await runWithLoadingDialog<Map<String, dynamic>>(
+        context,
+        message: 'Mengekstrak foto, karakter, produk & memulihkan database dari ZIP...',
+        action: () async {
+          final repo = await ref.read(projectRepositoryProvider.future);
+          return repo.importFullBackup(zipPath);
+        },
+      );
+      if (!mounted) return;
+      ref.invalidate(projectsListProvider);
+      ref.invalidate(charactersListProvider);
+      ref.invalidate(productsListProvider);
+      ref.invalidate(settingsProvider);
+      ref.invalidate(healthProvider);
+
+      final msg =
+          'Backup berhasil dipulihkan ke PC ini!\n'
+          'Masuk: ${res['characters']} Karakter, ${res['outfits']} Outfit, '
+          '${res['products']} Produk, ${res['projects']} Proyek, '
+          '${res['scenes']} Scene, ${res['files_restored']} file foto/video/audio.';
+      setState(() => _backupResult = msg);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Semua karakter, produk, proyek & foto berhasil dipulihkan!'),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal impor backup ZIP: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
     }
   }
 
@@ -499,6 +590,71 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 ),
               ],
             ),
+          ],
+        ),
+        'storage' => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Backup & Migrasi PC (.ZIP)',
+              style: AppTypography.sectionTitle,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Unduh seluruh database beserta semua foto karakter, wardrobe/outfit, foto produk, proyek, keyframe, klip, dan audio ke dalam 1 file ZIP. Unggah file ZIP tersebut di PC lain agar seluruh data & gambar langsung masuk otomatis (API key tidak ikut diekspor demi keamanan).',
+              style: AppTypography.bodySmall,
+            ),
+            const SizedBox(height: 18),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                PrimaryButton(
+                  label: 'Download Semua Data (.ZIP)',
+                  icon: Icons.archive_rounded,
+                  loading: _backupBusy,
+                  onPressed: _exportFullBackupZip,
+                ),
+                SecondaryButton(
+                  label: 'Impor / Pulihkan dari ZIP',
+                  icon: Icons.unarchive_rounded,
+                  accentColor: AppColors.solarOrange,
+                  onPressed: _backupBusy ? null : _importFullBackupZip,
+                ),
+              ],
+            ),
+            if (_backupResult != null) ...[
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.signalGreen.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(AppDimens.radiusControl),
+                  border: Border.all(color: AppColors.signalGreen),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.check_circle_rounded,
+                      color: AppColors.signalGreen,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SelectableText(
+                        _backupResult!,
+                        style: AppTypography.caption.copyWith(
+                          color: AppColors.pureWhite,
+                          height: 1.45,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
         'about' => healthAsync.when(

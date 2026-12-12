@@ -57,6 +57,12 @@ class _ProjectsPageState extends ConsumerState<ProjectsPage> {
                 ),
               ),
               const SizedBox(width: 12),
+              SecondaryButton(
+                label: isMobile ? 'Backup' : 'Backup / Impor ZIP',
+                icon: Icons.archive_outlined,
+                onPressed: () => context.go('/settings/storage'),
+              ),
+              const SizedBox(width: 10),
               PrimaryButton(
                 label: isMobile ? 'Baru' : 'Proyek baru',
                 icon: Icons.add_rounded,

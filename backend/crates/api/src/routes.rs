@@ -81,9 +81,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/jobs", get(list_jobs))
         .route("/jobs/{id}", get(get_job))
         .route("/jobs/{id}/cancel", post(cancel_job))
-        // Settings & Files
+        // Settings, Backup & Files
         .route("/settings", get(get_settings).put(put_settings))
         .route("/settings/test-gemini", post(test_gemini_connection))
+        .route("/backup/export", post(export_full_backup))
+        .route("/backup/import", post(import_full_backup))
         .route("/files/{*path}", get(serve_file));
 
     Router::new()
@@ -1096,6 +1098,329 @@ async fn put_settings(
 
 async fn test_gemini_connection(State(s): State<AppState>) -> Json<Value> {
     Json(infrastructure::providers::test_gemini_connection(s.secrets.as_ref(), s.settings.as_ref()).await)
+}
+
+// ---------- Full Workspace Backup & Restore ZIP ----------
+
+#[derive(Serialize, Deserialize)]
+struct FullBackupManifest {
+    version: u32,
+    exported_at: String,
+    characters: Vec<Character>,
+    outfits: Vec<Outfit>,
+    products: Vec<Product>,
+    projects: Vec<Project>,
+    scenes: Vec<Scene>,
+    assets: Vec<Asset>,
+    settings: HashMap<String, String>,
+}
+
+#[derive(Deserialize, Default)]
+struct ExportBackupRequest {
+    destination_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ImportBackupRequest {
+    zip_path: String,
+}
+
+async fn export_full_backup(
+    State(s): State<AppState>,
+    body: Option<Json<ExportBackupRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    let characters = s.characters.list().await?;
+    let mut outfits = Vec::new();
+    for ch in &characters {
+        if let Ok(list) = s.outfits.list_by_character(ch.id).await {
+            outfits.extend(list);
+        }
+    }
+    let products = s.products.list().await?;
+    let projects = s.projects.list().await?;
+    let mut scenes = Vec::new();
+    let mut assets = Vec::new();
+    for proj in &projects {
+        if let Ok(sc) = s.scenes.list_by_project(proj.id).await {
+            scenes.extend(sc);
+        }
+        if let Ok(as_list) = s.assets.list_by_project(proj.id).await {
+            assets.extend(as_list);
+        }
+    }
+
+    let mut settings = s.settings.get_all().await?;
+    // Never export secrets or machine-specific local paths
+    settings.remove("gemini_api_key");
+    settings.remove("watch_folder");
+    settings.remove("ffmpeg_path");
+
+    let manifest = FullBackupManifest {
+        version: 1,
+        exported_at: Utc::now().to_rfc3339(),
+        characters: characters.clone(),
+        outfits: outfits.clone(),
+        products: products.clone(),
+        projects: projects.clone(),
+        scenes: scenes.clone(),
+        assets: assets.clone(),
+        settings,
+    };
+
+    let stage_dir = s
+        .storage
+        .data_dir()
+        .join("tmp")
+        .join(format!("full_backup_{}", Uuid::now_v7()));
+    tokio::fs::create_dir_all(&stage_dir)
+        .await
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+    let manifest_path = stage_dir.join("backup.json");
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|e| DomainError::Internal(format!("Gagal serialisasi backup: {e}")))?;
+    tokio::fs::write(&manifest_path, &manifest_bytes)
+        .await
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+    let stamp = Utc::now().format("%Y%m%d_%H%M%S");
+    let default_name = format!("affiliateclip_backup_{stamp}.zip");
+    let zip_abs = if let Some(custom) = body
+        .and_then(|b| b.0.destination_path)
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+    {
+        std::path::PathBuf::from(custom)
+    } else if let Ok(home) = std::env::var("USERPROFILE") {
+        let dl = std::path::PathBuf::from(home).join("Downloads");
+        if dl.exists() {
+            dl.join(&default_name)
+        } else {
+            s.storage.data_dir().join("tmp").join(&default_name)
+        }
+    } else {
+        s.storage.data_dir().join("tmp").join(&default_name)
+    };
+
+    if let Some(parent) = zip_abs.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+
+    let data_dir = s.storage.data_dir().to_path_buf();
+    let py_script = r#"
+import json, os, sys, zipfile
+manifest_path, data_dir, zip_out = sys.argv[1], sys.argv[2], sys.argv[3]
+precompressed = {'.mp4', '.jpg', '.jpeg', '.png', '.webp', '.mp3', '.zip', '.mov', '.m4a'}
+count = 0
+with zipfile.ZipFile(zip_out, 'w', allowZip64=True) as zf:
+    zf.write(manifest_path, 'backup.json', compress_type=zipfile.ZIP_DEFLATED)
+    for root, dirs, files in os.walk(data_dir):
+        rel_root = os.path.relpath(root, data_dir).replace('\\', '/')
+        if rel_root == 'tmp' or rel_root.startswith('tmp/'):
+            dirs[:] = []
+            continue
+        for fname in files:
+            full = os.path.join(root, fname)
+            rel = os.path.relpath(full, data_dir).replace('\\', '/')
+            if rel.startswith('tmp/'):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            ctype = zipfile.ZIP_STORED if ext in precompressed else zipfile.ZIP_DEFLATED
+            zf.write(full, 'files/' + rel, compress_type=ctype)
+            count += 1
+sys.stdout.write(json.dumps({'files_count': count, 'size_bytes': os.path.getsize(zip_out)}))
+"#;
+
+    let out = tokio::process::Command::new("python")
+        .args(["-c", py_script])
+        .arg(&manifest_path)
+        .arg(&data_dir)
+        .arg(&zip_abs)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| DomainError::Internal(format!("Gagal menjalankan pembuat ZIP: {e}")))?;
+
+    let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(DomainError::Internal(format!("Gagal membuat backup ZIP: {err}")).into());
+    }
+
+    let stats: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({}));
+    let filename = zip_abs
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or(default_name);
+
+    Ok(Json(json!({
+        "zip_path": zip_abs.to_string_lossy(),
+        "filename": filename,
+        "characters": characters.len(),
+        "outfits": outfits.len(),
+        "products": products.len(),
+        "projects": projects.len(),
+        "scenes": scenes.len(),
+        "assets": assets.len(),
+        "files_count": stats["files_count"].as_u64().unwrap_or(0),
+        "size_bytes": stats["size_bytes"].as_u64().unwrap_or(0),
+    })))
+}
+
+async fn import_full_backup(
+    State(s): State<AppState>,
+    Json(body): Json<ImportBackupRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let zip_abs = std::path::PathBuf::from(body.zip_path.trim());
+    if !zip_abs.exists() {
+        return Err(DomainError::validation("File ZIP backup tidak ditemukan").into());
+    }
+
+    let data_dir = s.storage.data_dir().to_path_buf();
+    let stage_dir = data_dir
+        .join("tmp")
+        .join(format!("import_backup_{}", Uuid::now_v7()));
+    tokio::fs::create_dir_all(&stage_dir)
+        .await
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+    let manifest_out = stage_dir.join("backup.json");
+
+    let py_script = r#"
+import json, os, shutil, sys, zipfile
+zip_in, data_dir, manifest_out = sys.argv[1], sys.argv[2], sys.argv[3]
+data_real = os.path.realpath(data_dir)
+restored = 0
+has_manifest = False
+with zipfile.ZipFile(zip_in, 'r') as zf:
+    for info in zf.infolist():
+        name = info.filename.replace('\\', '/')
+        if info.is_dir():
+            continue
+        if name == 'backup.json':
+            with zf.open(info, 'r') as src, open(manifest_out, 'wb') as dst:
+                shutil.copyfileobj(src, dst)
+            has_manifest = True
+        elif name.startswith('files/'):
+            rel = name[len('files/'):]
+            if not rel or '..' in rel.split('/') or rel.startswith('/'):
+                continue
+            target = os.path.realpath(os.path.join(data_real, *rel.split('/')))
+            if not target.startswith(data_real + os.sep):
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with zf.open(info, 'r') as src, open(target, 'wb') as dst:
+                shutil.copyfileobj(src, dst)
+            restored += 1
+if not has_manifest:
+    sys.stderr.write('File ZIP tidak berisi backup.json yang valid')
+    sys.exit(2)
+sys.stdout.write(json.dumps({'files_restored': restored}))
+"#;
+
+    let out = tokio::process::Command::new("python")
+        .args(["-c", py_script])
+        .arg(&zip_abs)
+        .arg(&data_dir)
+        .arg(&manifest_out)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| DomainError::Internal(format!("Gagal mengekstrak ZIP: {e}")))?;
+
+    if !out.status.success() {
+        let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(DomainError::validation(format!("Backup ZIP tidak valid: {err}")).into());
+    }
+
+    let stats: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({}));
+    let manifest_bytes = tokio::fs::read(&manifest_out)
+        .await
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+    let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+
+    let manifest: FullBackupManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| DomainError::validation(format!("Format backup.json rusak: {e}")))?;
+
+    // 1. Restore Characters + Refs
+    for ch in &manifest.characters {
+        if s.characters.get(ch.id).await.is_ok() {
+            let _ = s.characters.update(ch).await;
+        } else {
+            s.characters.create(ch).await?;
+        }
+        for r in &ch.refs {
+            let _ = s.characters.add_ref(r).await;
+        }
+    }
+
+    // 2. Restore Outfits + Refs
+    for o in &manifest.outfits {
+        if s.outfits.get(o.id).await.is_ok() {
+            let _ = s.outfits.update(o).await;
+        } else {
+            s.outfits.create(o).await?;
+        }
+        for r in &o.refs {
+            let _ = s.outfits.add_ref(r).await;
+        }
+    }
+
+    // 3. Restore Products + Photos
+    for prod in &manifest.products {
+        if s.products.get(prod.id).await.is_ok() {
+            let _ = s.products.update(prod).await;
+        } else {
+            s.products.create(prod).await?;
+        }
+        for ph in &prod.photos {
+            let _ = s.products.add_photo(ph).await;
+        }
+    }
+
+    // 4. Restore Projects
+    for proj in &manifest.projects {
+        if s.projects.get(proj.id).await.is_ok() {
+            let _ = s.projects.update(proj).await;
+        } else {
+            s.projects.create(proj).await?;
+        }
+    }
+
+    // 5. Restore Assets (before scenes so active_keyframe_id / active_clip_id references resolve)
+    for asset in &manifest.assets {
+        if s.assets.get(asset.id).await.is_err() {
+            let _ = s.assets.create(asset).await;
+        }
+    }
+
+    // 6. Restore Scenes
+    for scene in &manifest.scenes {
+        s.scenes.save(scene).await?;
+    }
+
+    // 7. Restore non-secret Settings
+    for (k, v) in &manifest.settings {
+        if k != "gemini_api_key" && k != "watch_folder" && k != "ffmpeg_path" {
+            let _ = s.settings.set(k, v).await;
+        }
+    }
+
+    Ok(Json(json!({
+        "status": "restored",
+        "characters": manifest.characters.len(),
+        "outfits": manifest.outfits.len(),
+        "products": manifest.products.len(),
+        "projects": manifest.projects.len(),
+        "scenes": manifest.scenes.len(),
+        "assets": manifest.assets.len(),
+        "files_restored": stats["files_restored"].as_u64().unwrap_or(0),
+    })))
 }
 
 // ---------- Safe File Serving with HTTP Range (PRD 7.7) ----------

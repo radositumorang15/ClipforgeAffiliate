@@ -350,4 +350,20 @@ class ProjectRepositoryImpl {
     final data = await _api.post('/settings/test-gemini') as Map<String, dynamic>;
     return data;
   }
+
+  Future<Map<String, dynamic>> exportFullBackup({String? destinationPath}) async {
+    final data = await _api.post(
+      '/backup/export',
+      data: destinationPath != null ? {'destination_path': destinationPath} : <String, dynamic>{},
+    ) as Map<String, dynamic>;
+    return data;
+  }
+
+  Future<Map<String, dynamic>> importFullBackup(String zipPath) async {
+    final data = await _api.post(
+      '/backup/import',
+      data: {'zip_path': zipPath},
+    ) as Map<String, dynamic>;
+    return data;
+  }
 }
