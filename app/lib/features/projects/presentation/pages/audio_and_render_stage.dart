@@ -123,6 +123,7 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
           _playAfterReload = autoPlay;
           _reloadNonce++;
           _loadedAssetId = null; // force media_kit reload directly in the 9:16 frame
+          ref.invalidate(projectScenesProvider(widget.projectId));
           ref.invalidate(projectAssetsProvider(widget.projectId));
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -170,6 +171,7 @@ class _EditorTimelineStageState extends ConsumerState<EditorTimelineStage> {
           subtitle: 'Membuat suara narasi bahasa Indonesia lalu menyinkronkan ke preview...',
         );
         if (done?.status == 'done' && mounted) {
+          ref.invalidate(projectScenesProvider(widget.projectId));
           ref.invalidate(projectAssetsProvider(widget.projectId));
           await _autoSyncPreview(label: 'Menyinkronkan TTS + Musik ke Preview...');
         }

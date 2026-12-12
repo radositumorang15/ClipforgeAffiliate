@@ -51,10 +51,26 @@ pub struct TtsRequest {
     pub output_relative_path: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WordTiming {
+    pub text: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneAudioTiming {
+    pub scene_idx: i32,
+    pub duration_sec: f64,
+    #[serde(default)]
+    pub words: Vec<WordTiming>,
+}
+
 #[derive(Debug, Clone)]
 pub struct AudioAssetResult {
     pub relative_path: String,
     pub duration_sec: f64,
+    pub words: Vec<WordTiming>,
 }
 
 #[async_trait]

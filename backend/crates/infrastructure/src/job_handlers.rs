@@ -119,12 +119,6 @@ impl TtsJobHandler {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SceneAudioTiming {
-    scene_idx: i32,
-    duration_sec: f64,
-}
-
 #[async_trait]
 impl JobHandler for TtsJobHandler {
     async fn handle(&self, ctx: JobContext) -> Result<Option<String>, DomainError> {
@@ -161,8 +155,12 @@ impl JobHandler for TtsJobHandler {
                 .to_string();
 
             let seg_wav = tmp_dir.join(format!("scene_{:02}.wav", scene.idx));
+            let mut scene_words = Vec::new();
+            let aligned_dur: f64;
+
             if text.is_empty() {
-                // Generate silent WAV matching scene.duration_sec
+                aligned_dur = ((scene.duration_sec.max(0.5)) * 30.0).ceil() / 30.0;
+                // Generate silent WAV matching exact 30fps-aligned scene duration
                 let _ = tokio::process::Command::new("ffmpeg")
                     .args([
                         "-y",
@@ -171,7 +169,7 @@ impl JobHandler for TtsJobHandler {
                         "-i",
                         "anullsrc=r=44100:cl=stereo",
                         "-t",
-                        &format!("{:.3}", scene.duration_sec),
+                        &format!("{:.6}", aligned_dur),
                         "-c:a",
                         "pcm_s16le",
                     ])
@@ -194,50 +192,96 @@ impl JobHandler for TtsJobHandler {
                     .await?;
                 let raw_abs = self.storage.resolve_safe(&res.relative_path)?;
 
-                // Trim leading/trailing silence & internal gaps > 0.28s, add 0.14s natural breath at end
-                let st = tokio::process::Command::new("ffmpeg")
-                    .args(["-y", "-i"])
-                    .arg(&raw_abs)
-                    .args([
-                        "-af",
-                        "silenceremove=start_periods=1:start_threshold=-40dB:stop_periods=-1:stop_duration=0.28:stop_threshold=-40dB,apad=pad_dur=0.14,aresample=44100,aformat=channel_layouts=stereo",
-                        "-c:a",
-                        "pcm_s16le",
-                    ])
-                    .arg(&seg_wav)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .kill_on_drop(true)
-                    .status()
-                    .await;
-                let _ = self.storage.remove_file(&res.relative_path).await;
-                if !matches!(st, Ok(s) if s.success()) || !seg_wav.exists() {
-                    return Err(DomainError::Internal(format!(
-                        "Gagal memproses audio TTS scene {}",
-                        scene.idx
-                    )));
+                if !res.words.is_empty() {
+                    // WordBoundary mode: keep exact Edge TTS timeline untouched (NO mid-sentence silenceremove!)
+                    // Trim dead tail after last spoken word + 0.14s natural breath, snapped to 30fps frame boundary!
+                    let speech_end = res
+                        .words
+                        .last()
+                        .map(|w| w.end_sec)
+                        .unwrap_or(res.duration_sec);
+                    aligned_dur = (((speech_end + 0.14).max(0.5)) * 30.0).ceil() / 30.0;
+                    scene_words = res.words;
+
+                    let af = format!(
+                        "aresample=44100,aformat=channel_layouts=stereo,apad,atrim=0:{:.6}",
+                        aligned_dur
+                    );
+                    let st = tokio::process::Command::new("ffmpeg")
+                        .args(["-y", "-i"])
+                        .arg(&raw_abs)
+                        .args(["-af", &af, "-c:a", "pcm_s16le"])
+                        .arg(&seg_wav)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .kill_on_drop(true)
+                        .status()
+                        .await;
+                    let _ = self.storage.remove_file(&res.relative_path).await;
+                    if !matches!(st, Ok(s) if s.success()) || !seg_wav.exists() {
+                        return Err(DomainError::Internal(format!(
+                            "Gagal memproses audio TTS scene {}",
+                            scene.idx
+                        )));
+                    }
+                } else {
+                    // Fallback (SAPI / CLI without WordBoundary): trim silences then snap to 30fps
+                    let pre_wav = tmp_dir.join(format!("scene_{:02}_pre.wav", scene.idx));
+                    let st = tokio::process::Command::new("ffmpeg")
+                        .args(["-y", "-i"])
+                        .arg(&raw_abs)
+                        .args([
+                            "-af",
+                            "silenceremove=start_periods=1:start_threshold=-40dB:stop_periods=-1:stop_duration=0.28:stop_threshold=-40dB,apad=pad_dur=0.14,aresample=44100,aformat=channel_layouts=stereo",
+                            "-c:a",
+                            "pcm_s16le",
+                        ])
+                        .arg(&pre_wav)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .kill_on_drop(true)
+                        .status()
+                        .await;
+                    let _ = self.storage.remove_file(&res.relative_path).await;
+                    if !matches!(st, Ok(s) if s.success()) || !pre_wav.exists() {
+                        return Err(DomainError::Internal(format!(
+                            "Gagal memproses audio TTS scene {}",
+                            scene.idx
+                        )));
+                    }
+                    let probed = self
+                        .media
+                        .probe(&pre_wav)
+                        .await
+                        .ok()
+                        .and_then(|m| m.duration_sec)
+                        .unwrap_or(scene.duration_sec)
+                        .max(0.5);
+                    aligned_dur = (probed * 30.0).ceil() / 30.0;
+                    let af = format!("apad,atrim=0:{:.6}", aligned_dur);
+                    let _ = tokio::process::Command::new("ffmpeg")
+                        .args(["-y", "-i"])
+                        .arg(&pre_wav)
+                        .args(["-af", &af, "-c:a", "pcm_s16le"])
+                        .arg(&seg_wav)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .kill_on_drop(true)
+                        .status()
+                        .await;
                 }
             }
 
-            // Probe EXACT duration of this scene's spoken audio so video + subtitle lock 1:1!
-            let exact_dur = self
-                .media
-                .probe(&seg_wav)
-                .await
-                .ok()
-                .and_then(|m| m.duration_sec)
-                .unwrap_or(scene.duration_sec)
-                .max(0.5);
-
-            scene.duration_sec = (exact_dur * 1000.0).round() / 1000.0;
+            scene.duration_sec = (aligned_dur * 1000.0).round() / 1000.0;
             self.scenes.save(scene).await?;
 
             timings.push(SceneAudioTiming {
                 scene_idx: scene.idx,
-                duration_sec: exact_dur,
+                duration_sec: aligned_dur,
+                words: scene_words,
             });
             trimmed_wavs.push(seg_wav);
-            total_duration += exact_dur;
+            total_duration += aligned_dur;
 
             ctx.report_progress(0.1 + ((i + 1) as f64 / total) * 0.78)
                 .await;
@@ -409,9 +453,28 @@ impl JobHandler for RenderJobHandler {
                 .and_then(|v| v.as_str()),
         );
 
-        // Generate Karaoke ASS subtitles with J-cut & animated pop-in overlay badge
-        let ass_content =
-            RenderPlanner::generate_ass_subtitles(&scenes, project.ai_label, editing_preset);
+        // Load exact per-word WordBoundary timings if synced voiceover is active
+        let scene_timings: Option<Vec<SceneAudioTiming>> = if latest_vo
+            .map(|v| v.path.ends_with("voiceover_synced.wav"))
+            .unwrap_or(false)
+        {
+            let timings_rel = format!("projects/{project_id}/audio/timings.json");
+            self.storage
+                .resolve_safe(&timings_rel)
+                .ok()
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|bytes| serde_json::from_slice::<Vec<SceneAudioTiming>>(&bytes).ok())
+        } else {
+            None
+        };
+
+        // Generate Karaoke ASS subtitles driven by exact Edge TTS WordBoundary timestamps (or punctuation-weighted fallback)
+        let ass_content = RenderPlanner::generate_ass_subtitles(
+            &scenes,
+            project.ai_label,
+            editing_preset,
+            scene_timings.as_deref(),
+        );
         let ass_rel = format!("projects/{project_id}/subtitles/final.ass");
         self.storage
             .write_bytes(&ass_rel, ass_content.as_bytes())

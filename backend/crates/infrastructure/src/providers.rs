@@ -190,6 +190,57 @@ impl TtsProvider for LocalTtsProvider {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
 
+        // 1a. Try Python edge_tts.Communicate with WordBoundary for exact per-word karaoke timestamps!
+        let py_script = r#"
+import asyncio, json, sys, edge_tts
+async def main():
+    text, voice, rate, out_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+    comm = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+    words = []
+    with open(out_path, "wb") as f:
+        async for ch in comm.stream():
+            t = ch.get("type")
+            if t == "audio":
+                f.write(ch["data"])
+            elif t == "WordBoundary":
+                start = ch["offset"] / 1e7
+                dur = ch["duration"] / 1e7
+                words.append({"text": ch["text"], "start_sec": round(start, 4), "end_sec": round(start + dur, 4)})
+    sys.stdout.write(json.dumps(words, ensure_ascii=False))
+asyncio.run(main())
+"#;
+
+        let py_future = tokio::process::Command::new("python")
+            .args(["-c", py_script, safe_text, &voice, &rate_arg])
+            .arg(&mp3_abs)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(std::time::Duration::from_secs(20), py_future).await
+        {
+            if out.status.success() && mp3_abs.exists() {
+                let words_vec: Vec<WordTiming> =
+                    serde_json::from_slice(&out.stdout).unwrap_or_default();
+                let real_dur = words_vec
+                    .last()
+                    .map(|w| w.end_sec + 0.14)
+                    .unwrap_or(est_duration);
+                tracing::info!(
+                    "TTS berhasil via edge_tts WordBoundary ({voice}, {} kata) -> {mp3_rel}",
+                    words_vec.len()
+                );
+                return Ok(AudioAssetResult {
+                    relative_path: mp3_rel,
+                    duration_sec: real_dur,
+                    words: words_vec,
+                });
+            }
+        }
+
+        // 1b. Fallback CLI edge-tts (without WordBoundary JSON)
         let edge_future = tokio::process::Command::new("edge-tts")
             .args([
                 "--voice",
@@ -209,10 +260,11 @@ impl TtsProvider for LocalTtsProvider {
             tokio::time::timeout(std::time::Duration::from_secs(20), edge_future).await
         {
             if st.success() && mp3_abs.exists() {
-                tracing::info!("TTS berhasil menggunakan edge-tts ({voice}) -> {mp3_rel}");
+                tracing::info!("TTS berhasil menggunakan edge-tts CLI ({voice}) -> {mp3_rel}");
                 return Ok(AudioAssetResult {
                     relative_path: mp3_rel,
                     duration_sec: est_duration,
+                    words: Vec::new(),
                 });
             }
         }
@@ -242,6 +294,7 @@ impl TtsProvider for LocalTtsProvider {
                 return Ok(AudioAssetResult {
                     relative_path: req.output_relative_path,
                     duration_sec: est_duration,
+                    words: Vec::new(),
                 });
             }
         }
@@ -271,6 +324,7 @@ impl TtsProvider for LocalTtsProvider {
         Ok(AudioAssetResult {
             relative_path: stored,
             duration_sec: est_duration,
+            words: Vec::new(),
         })
     }
 }

@@ -161,7 +161,7 @@ impl MediaProcessor for FfmpegMediaProcessor {
             cmd.arg("-y");
 
             if seg.is_image_fallback {
-                let frames = (seg.duration_sec * (plan.fps as f64)).round().max(30.0) as i32;
+                let frames = (seg.duration_sec * (plan.fps as f64)).round().max(15.0) as i32;
                 let z_start = seg.punch_in_start.clamp(1.0, 1.3);
                 let z_delta = (seg.punch_in_end - z_start).clamp(0.0, 0.25);
                 // 3x supersampling before zoompan eliminates integer-rounding pixel jitter ("goyang")!
@@ -188,17 +188,21 @@ impl MediaProcessor for FfmpegMediaProcessor {
                 let zoom = seg.punch_in_end.clamp(1.0, 1.25);
                 let scaled_w = ((plan.width as f64) * zoom).round() as i32;
                 let scaled_h = ((plan.height as f64) * zoom).round() as i32;
+                // Guarantee video clip NEVER stops short of seg.duration_sec:
+                // pad last frame smoothly with tpad if AI clip is shorter than narration,
+                // then snap to exact duration & reset PTS so concat has 0.00s cumulative drift!
                 let vf = format!(
-                    "scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={w}:{h}:(iw-{w})/2:(ih-{h})/2,fps={fps},format=yuv420p",
+                    "scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={w}:{h}:(iw-{w})/2:(ih-{h})/2,tpad=stop_mode=clone:stop_duration=15,fps={fps},trim=duration={dur:.6},setpts=PTS-STARTPTS,format=yuv420p",
                     sw = scaled_w,
                     sh = scaled_h,
                     w = plan.width,
                     h = plan.height,
-                    fps = plan.fps
+                    fps = plan.fps,
+                    dur = seg.duration_sec,
                 );
                 cmd.arg("-i")
                     .arg(&input_abs)
-                    .args(["-t", &format!("{:.3}", seg.duration_sec)])
+                    .args(["-t", &format!("{:.6}", seg.duration_sec)])
                     .args(["-vf", &vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22"])
                     .arg(&seg_out);
             }

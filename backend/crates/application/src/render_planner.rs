@@ -1,5 +1,5 @@
 use domain::entities::{Asset, Project, Scene};
-use domain::ports::{EditingPreset, RenderPlan, RenderSegment};
+use domain::ports::{EditingPreset, RenderPlan, RenderSegment, SceneAudioTiming};
 use domain::value::{AssetId, AssetKind};
 use domain::DomainError;
 use std::collections::HashMap;
@@ -34,23 +34,29 @@ impl RenderPlanner {
 
         for (s_i, scene) in scenes.iter().enumerate() {
             let (input_path, is_image_fallback, clip_dur) = Self::resolve_scene_source(scene, &asset_map)?;
-            let target_dur = scene.duration_sec.max(2.0);
+            // Match TtsJobHandler & ASS minimum duration (0.5s) so video, audio, and subtitles NEVER diverge
+            let target_dur = scene.duration_sec.max(0.5);
 
             // Split scenes longer than max_shot into 2 dynamic shots (wide + punch-in close-up)
-            // so composition never looks monotonous, while keeping exact sum == target_dur!
-            if target_dur > max_shot && target_dur >= 3.8 {
+            // ONLY when image fallback OR clip is genuinely long enough (never rewind/repeat clip motion!).
+            let can_split_clip = is_image_fallback
+                || clip_dur
+                    .map(|d| d >= trim_in_default + target_dur)
+                    .unwrap_or(false);
+
+            if target_dur > max_shot && target_dur >= 3.8 && can_split_clip {
                 let first_dur = (target_dur * 0.52).min(max_shot);
                 let second_dur = target_dur - first_dur;
                 let trim_in_a = if is_image_fallback {
                     0.0
                 } else {
-                    trim_in_default.min((clip_dur.unwrap_or(6.0) - first_dur).max(0.0))
+                    trim_in_default.min((clip_dur.unwrap_or(target_dur) - target_dur).max(0.0))
                 };
+                // Start Shot B directly after Shot A (no 0.65x backward jump!)
                 let trim_in_b = if is_image_fallback {
                     0.0
                 } else {
-                    (trim_in_a + first_dur * 0.65)
-                        .min((clip_dur.unwrap_or(6.0) - second_dur).max(0.0))
+                    trim_in_a + first_dur
                 };
 
                 // Shot A: Normal framing with gentle movement
@@ -170,13 +176,15 @@ impl RenderPlanner {
     }
 
     /// Generates ASS subtitles with:
+    /// - Exact Edge TTS WordBoundary timestamps when available (0ms drift, real comma/period pauses!)
+    /// - Punctuation-weighted fallback karaoke when WordBoundary is unavailable
     /// - 3-4 words per line with per-word karaoke highlight ({\k...})
-    /// - J-cut offset (narration starts 0.25s ahead of visual cut on scene 2+)
-    /// - Animated pop-in orange overlay badge (appears 1.8-2.4s then fades out!)
+    /// - Animated pop-in orange overlay badge (appears 1.6-2.4s then fades out)
     pub fn generate_ass_subtitles(
         scenes: &[Scene],
         ai_label: bool,
         preset: EditingPreset,
+        scene_timings: Option<&[SceneAudioTiming]>,
     ) -> String {
         let mut ass = String::from(
             "[Script Info]\n\
@@ -194,37 +202,88 @@ impl RenderPlanner {
         );
 
         let _ = preset;
+        let timing_map: HashMap<i32, &SceneAudioTiming> = scene_timings
+            .unwrap_or(&[])
+            .iter()
+            .map(|t| (t.scene_idx, t))
+            .collect();
         let mut cursor = 0.0;
 
         for scene in scenes.iter() {
+            let scene_dur = scene.duration_sec.max(0.5);
             let start = cursor;
-            let end = cursor + scene.duration_sec;
+            let end = cursor + scene_dur;
 
-            // Lock karaoke timing 1:1 to exact per-scene spoken audio (leave 0.12s trailing breath)
-            let speech_start = start;
-            let speech_end = (end - 0.12).max(start + 0.5);
-            let speech_dur = (speech_end - speech_start).max(0.5);
+            let exact_words = timing_map
+                .get(&scene.idx)
+                .map(|t| t.words.as_slice())
+                .filter(|w| !w.is_empty());
 
-            if let Some(ref narration) = scene.narration {
+            if let Some(words) = exact_words {
+                // Exact Edge TTS WordBoundary karaoke (0ms drift, real comma/period pauses!)
+                for chunk in words.chunks(4) {
+                    let line_start = (start + chunk.first().unwrap().start_sec).min(end);
+                    let line_end = (start + chunk.last().unwrap().end_sec + 0.04).min(end);
+                    if line_end <= line_start {
+                        continue;
+                    }
+                    let mut karaoke_line = String::from("{\\fad(60,60)}");
+                    let mut prev_end = chunk.first().unwrap().start_sec;
+                    for (wi, w) in chunk.iter().enumerate() {
+                        let gap_sec = (w.start_sec - prev_end).max(0.0);
+                        if wi > 0 && gap_sec >= 0.03 {
+                            let gap_cs = (gap_sec * 100.0).round() as u64;
+                            if gap_cs > 0 {
+                                karaoke_line.push_str(&format!("{{\\k{gap_cs}}}"));
+                            }
+                        }
+                        if wi > 0 {
+                            karaoke_line.push(' ');
+                        }
+                        let dur_cs = ((w.end_sec - w.start_sec).max(0.05) * 100.0).round() as u64;
+                        karaoke_line.push_str(&format!("{{\\k{dur_cs}}}{}", escape_ass(&w.text)));
+                        prev_end = w.end_sec;
+                    }
+                    ass.push_str(&format!(
+                        "Dialogue: 0,{},{},Subtitle,,0,0,0,,{}\n",
+                        fmt_ass_time(line_start),
+                        fmt_ass_time(line_end),
+                        karaoke_line,
+                    ));
+                }
+            } else if let Some(ref narration) = scene.narration {
+                // Punctuation-weighted fallback karaoke (for custom recordings / offline SAPI)
+                let speech_start = start;
+                let speech_end = (end - 0.14).max(start + 0.4);
+                let speech_dur = (speech_end - speech_start).max(0.4);
+
                 let words: Vec<&str> = narration.split_whitespace().collect();
                 if !words.is_empty() {
-                    // 4 words per line (3-5 words max, clean phrasing)
+                    let word_weight = |w: &str| -> f64 {
+                        let chars = w.chars().count().max(2) as f64;
+                        let pause = if w.ends_with(['.', '!', '?']) {
+                            4.5
+                        } else if w.ends_with([',', ';', ':']) {
+                            2.5
+                        } else {
+                            0.0
+                        };
+                        chars + pause
+                    };
                     let chunks: Vec<&[&str]> = words.chunks(4).collect();
-                    let total_chars: usize = words.iter().map(|w| w.len().max(2)).sum();
+                    let total_weight: f64 = words.iter().map(|w| word_weight(w)).sum::<f64>().max(1.0);
                     let mut c_cursor = speech_start;
 
                     for chunk in chunks {
-                        let chunk_chars: usize = chunk.iter().map(|w| w.len().max(2)).sum();
-                        let chunk_dur =
-                            speech_dur * (chunk_chars as f64 / total_chars.max(1) as f64);
+                        let chunk_weight: f64 =
+                            chunk.iter().map(|w| word_weight(w)).sum::<f64>().max(1.0);
+                        let chunk_dur = speech_dur * (chunk_weight / total_weight);
                         let cs = c_cursor;
                         let ce = (c_cursor + chunk_dur).min(end);
 
-                        // Build karaoke {\k<cs>} per word
                         let mut karaoke_line = String::from("{\\fad(80,80)}");
                         for (wi, word) in chunk.iter().enumerate() {
-                            let w_dur = chunk_dur
-                                * (word.len().max(2) as f64 / chunk_chars.max(1) as f64);
+                            let w_dur = chunk_dur * (word_weight(word) / chunk_weight);
                             let cs_units = (w_dur * 100.0).round().max(10.0) as u64;
                             if wi > 0 {
                                 karaoke_line.push(' ');
@@ -368,7 +427,8 @@ mod tests {
         assert_eq!(plan.segments.len(), 2);
         assert!(plan.segments[1].punch_in_end > plan.segments[0].punch_in_end);
 
-        let ass = RenderPlanner::generate_ass_subtitles(&[scene], true, EditingPreset::Showcase);
+        let ass =
+            RenderPlanner::generate_ass_subtitles(&[scene], true, EditingPreset::Showcase, None);
         assert!(ass.contains("{\\k"));
         assert!(ass.contains("\\fad(160,220)"));
         assert!(ass.contains("Tas Ransel Keren"));
